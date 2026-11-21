@@ -456,14 +456,12 @@ class AccountMove(models.Model):
         'global_descuentos_recargos.amount_untaxed')
     def _compute_amount(self):
         for move in self:
-            if move.payment_state == 'invoicing_legacy':
-                # invoicing_legacy state is set via SQL when setting setting field
-                # invoicing_switch_threshold (defined in account_accountant).
-                # The only way of going out of this state is through this setting,
-                # so we don't recompute it here.
-                move.payment_state = move.payment_state
-                continue
-
+            # NOTE: do NOT read ``move.payment_state`` in here. It is a stored field
+            # computed from ``amount_residual``; reading it while ``amount_residual``
+            # is being computed (protected, value 0.0) forces its recompute with a
+            # stale residual, so after un-reconciling a payment the invoice stays
+            # 'paid'. The 'invoicing_legacy' state is already preserved by core
+            # ``_compute_payment_state``.
             total_untaxed = 0.0
             total_untaxed_currency = 0.0
             total_tax = 0.0
