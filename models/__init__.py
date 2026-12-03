@@ -23,6 +23,7 @@ from . import mail_message_dte
 from . import mail_message_dte_document
 from . import partner_activities
 from . import payment_term
+from . import account_payment
 from . import res_city
 from . import res_company
 from . import res_config_settings
