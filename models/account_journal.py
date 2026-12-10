@@ -35,7 +35,7 @@ class AccountJournal(models.Model):
     )
     use_variant_description = fields.Boolean(
         string="Usar descripción de variante",
-        help="Reemplaza la descripción de las líneas de facturas de cliente por el nombre del producto y sus atributos de variante.",
+        help="Usa el nombre del producto y sus atributos de variante como descripción por defecto de las líneas de facturas de cliente. Las descripciones editadas a mano se conservan.",
     )
 
     def write(self, vals):

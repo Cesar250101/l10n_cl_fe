@@ -49,19 +49,40 @@ class TestVariantDescription(AccountTestInvoicingCommon):
             'invoice_policy': 'order',
         })
 
-    def _create_invoice(self, description='Descripción original', product=None):
+    def _create_invoice(self, description=None, product=None):
         product = product or self.product
         return self.env['account.move'].create({
             'move_type': 'out_invoice',
             'journal_id': self.sale_journal.id,
             'partner_id': self.partner_a.id,
             'invoice_line_ids': [(0, 0, {
-                'name': description,
+                'name': description or product.display_name,
                 'product_id': product.id,
                 'quantity': 1,
                 'price_unit': 100,
             })],
         })
+
+    def test_custom_description_is_kept_on_create_write_and_dte(self):
+        self.sale_journal.use_variant_description = True
+
+        invoice = self._create_invoice('Texto del usuario')
+        line = invoice.invoice_line_ids
+        self.assertEqual(line.name, 'Texto del usuario')
+
+        invoice.write({'invoice_line_ids': [(1, line.id, {'name': 'Texto editado'})]})
+
+        self.assertEqual(line.name, 'Texto editado')
+        self.assertEqual(invoice._get_dte_line_description(line), 'Texto editado')
+
+    def test_changing_product_regenerates_automatic_description(self):
+        self.sale_journal.use_variant_description = True
+        invoice = self._create_invoice()
+        line = invoice.invoice_line_ids
+
+        invoice.write({'invoice_line_ids': [(1, line.id, {'product_id': self.product_without_variants.id})]})
+
+        self.assertEqual(line.name, 'MG 009')
 
     def test_variant_description_replaces_invoice_and_dte_description(self):
         self.sale_journal.use_variant_description = True
@@ -83,13 +104,13 @@ class TestVariantDescription(AccountTestInvoicingCommon):
     def test_disabled_journal_keeps_existing_description(self):
         self.sale_journal.use_variant_description = False
 
-        invoice = self._create_invoice()
+        invoice = self._create_invoice('Descripción original')
 
         self.assertEqual(invoice.invoice_line_ids.name, 'Descripción original')
 
     def test_enabling_journal_updates_drafts_but_not_posted_invoices(self):
         self.sale_journal.use_variant_description = False
-        draft_invoice = self._create_invoice('Descripción borrador')
+        draft_invoice = self._create_invoice()
         posted_invoice = self._create_invoice('Descripción publicada')
         posted_invoice.with_context(check_move_validity=False).write({'state': 'posted'})
 
@@ -104,7 +125,6 @@ class TestVariantDescription(AccountTestInvoicingCommon):
         order = self.env['sale.order'].create({
             'partner_id': self.partner_a.id,
             'order_line': [(0, 0, {
-                'name': 'Descripción desde pedido de venta',
                 'product_id': self.product.id,
                 'product_uom_qty': 1,
                 'price_unit': 100,

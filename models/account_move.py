@@ -2008,7 +2008,7 @@ class AccountMove(models.Model):
         return text
 
     def _get_dte_line_description(self, line):
-        if line._uses_variant_description():
+        if not line.name and line._uses_variant_description():
             return line._get_variant_description()
         return line.name
 
