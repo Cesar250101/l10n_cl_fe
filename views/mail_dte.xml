@@ -171,7 +171,6 @@
                             </field>
                             <field
                                 name="global_descuentos_recargos"
-                                widget="one2many_list"
                                 mode="tree"
                                 context="{'default_move_id': active_id}"
                             >

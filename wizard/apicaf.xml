@@ -78,7 +78,6 @@
                       >
                           <field
                               name="lineas_disponibles"
-                              widget="one2many_list"
                               mode="tree"
                               context="{'default_apicaf_id': active_id}"
                           >

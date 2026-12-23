@@ -88,50 +88,40 @@
 
 
                 <h1 position="replace">
-                    <div attrs="{'invisible': ['|', ('state', '!=', 'draft'),('move_type', 'not in', ('out_invoice', 'out_refund', 'in_invoice', 'in_refund'))]}">
-                      <span class="o_form_label">Emitir Documentos</span>
-                      <field name="use_documents"/>
+                    <div class="o_cl_doc_header">
+                        <div class="o_cl_doc_toggle"
+                             attrs="{'invisible': ['|', ('state', '!=', 'draft'),('move_type', 'not in', ('out_invoice', 'out_refund', 'in_invoice', 'in_refund'))]}">
+                            <field name="use_documents" widget="boolean_toggle" nolabel="1"/>
+                            <label for="use_documents" string="Emitir Documentos"/>
+                        </div>
+                        <div class="o_cl_doc_title">
+                            <field name="document_class_id"
+                                   options="{'no_open': True, 'no_create': True}"
+                                   domain="[('id', 'in', document_class_ids)]"
+                                   class="oe_inline"
+                                   attrs="{'invisible': [('state', '=', 'draft'), ('use_documents', '=', True)]}"/>
+                            <field name="journal_document_class_id"
+                                   class="oe_inline"
+                                   attrs="{
+                                   'required':[('use_documents', '=', True), ('state', '=', 'draft')],
+                                   'invisible': ['|', ('state', '!=', 'draft'), ('use_documents', '=', False)]}"
+                                   options="{'no_create': True}"
+                                   domain="[('sii_document_class_id', 'in', document_class_ids), ('journal_id', '=', journal_id)]"/>
+                            <span class="o_cl_doc_number"
+                                  attrs="{'invisible': [('sii_document_number','&gt;', 0)]}">
+                                <span class="o_cl_doc_number_label">N.º</span>
+                                <field name="sequence_number_next" class="oe_inline" readonly="1"/>
+                            </span>
+                            <span class="o_cl_doc_number"
+                                  attrs="{'invisible': [('use_documents', '=', True), ('sii_document_number', '=', 0)]}">
+                                <span class="o_cl_doc_number_label">N.º</span>
+                                <field name="sii_document_number" class="oe_inline"/>
+                            </span>
+                            <field name="name" readonly="1" invisible="1" class="oe_inline" />
+                        </div>
                     </div>
-                    <span>
-                        <!-- <div attrs="{'invisible': [('state', '=', 'draft'), ('use_documents', '=', True)]}"> -->
-                          <field name="document_class_id"
-                                options="{'no_open': True, 'no_create': True}"
-                                domain="[('id', 'in', document_class_ids)]"
-                                class="oe_inline"
-                                attrs="{'invisible': [('state', '=', 'draft'), ('use_documents', '=', True)]}"/>
-
-                        <!-- </div> -->
-                      <!-- <div attrs="{'invisible': ['|', ('state', '!=', 'draft'), ('use_documents', '=', False)]}"> -->
-                          <span class="o_form_label" attrs="{'invisible': [('state','!=','draft')]}">Siguiente</span>
-                          <field
-                                    name="journal_document_class_id"
-                                    attrs="{
-                                    'required':[('use_documents', '=', True), ('state', '=', 'draft')],
-                                    'invisible': ['|', ('state', '!=', 'draft'), ('use_documents', '=', False)]}"
-                                    options="{'no_create': True}"
-                                    domain="[('sii_document_class_id', 'in', document_class_ids), ('journal_id', '=', journal_id)]"
-                                /> Número:
-                          <field
-                                  name="sequence_number_next"
-                                  class="oe_inline"
-                                  readonly="1"
-                                  attrs="{'invisible': [('sii_document_number','&gt;', 0)]}"
-                              />
-                      <!-- </div> -->
-                      <!-- <div attrs="{'invisible': [('use_documents', '=', True), ('sii_document_number', '=', 0)]}"> -->
-                        Número:
-                        <field name="sii_document_number" class="oe_inline" attrs="{'invisible': [('use_documents', '=', True), ('sii_document_number', '=', 0)]}"/>
-                      <!-- </div> -->
-                      <field name="name" readonly="1" invisible="1" class="oe_inline" />
-                      <!-- <button
-                      name="%(action_apicaf_form)d"
-                      string="Obtener Folios desde el SII"
-                      type="action"
-                      class="btn-primary oe_inline"
-                  />                            -->
-
-                  </span>
                 </h1>
+
                 <field name='partner_id' position="after">
                     <field name="activity_description" placeholder="Glosa descriptiva" options="{'no_open': True}" attrs="{'invisible': [('move_type', 'not in', ('out_invoice', 'out_refund', 'in_invoice', 'in_refund'))]}"/>
                     <field name="acteco_ids" invisible="1" />
@@ -180,7 +170,6 @@
                 <xpath expr="//group[hasclass('oe_invoice_lines_tab')]" position="after">
                     <field
                         name="global_descuentos_recargos"
-                        widget="one2many_list"
                         mode="tree"
                         context="{'default_move_id': active_id}"
                         nolabel="1"

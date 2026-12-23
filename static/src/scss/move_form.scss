@@ -1,0 +1,258 @@
+// Account move form (vendor bills / invoices) - l10n_cl_fe.
+// Scoped to sheets that contain .o_cl_doc_header (set by view_invoice_form).
+
+$cl-border: #dfe3ea;
+$cl-muted: #6b7280;
+$cl-accent: #714b67;
+$cl-surface: #f8f9fb;
+
+.o_form_view .o_form_sheet:has(.o_cl_doc_header) {
+    padding-top: 0.5rem;
+    padding-bottom: 0.5rem;
+
+    // Title row: document kind + document header on a single line
+    .oe_title {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.25rem 0.75rem;
+        margin-bottom: 0.5rem;
+
+        > .o_form_label,
+        > span:first-child {
+            font-size: 0.7rem;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+            color: $cl-muted;
+        }
+
+        > h1 {
+            margin: 0;
+            flex: 1 1 auto;
+        }
+    }
+
+    // Document header: toggle + document type + folio
+    .o_cl_doc_header {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.25rem 1rem;
+        padding: 0.2rem 0.75rem;
+        background: $cl-surface;
+        border: 1px solid $cl-border;
+        border-left: 3px solid $cl-accent;
+        border-radius: 0.4rem;
+        font-size: 0.95rem;
+        font-weight: 400;
+
+        .o_cl_doc_toggle {
+            display: flex;
+            align-items: center;
+            gap: 0.4rem;
+            padding-right: 1rem;
+            border-right: 1px solid $cl-border;
+
+            label {
+                margin: 0;
+                font-size: 0.75rem;
+                font-weight: 600;
+                color: $cl-muted;
+                white-space: nowrap;
+                cursor: pointer;
+            }
+        }
+
+        .o_cl_doc_title {
+            display: flex;
+            flex-wrap: wrap;
+            align-items: center;
+            gap: 0.25rem 0.75rem;
+            font-size: 1.05rem;
+            font-weight: 600;
+        }
+
+        .o_cl_doc_number {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.3rem;
+            padding: 0 0.6rem;
+            background: #fff;
+            border: 1px solid $cl-border;
+            border-radius: 1rem;
+            font-size: 0.9rem;
+
+            .o_cl_doc_number_label {
+                font-size: 0.65rem;
+                text-transform: uppercase;
+                letter-spacing: 0.05em;
+                color: $cl-muted;
+            }
+        }
+    }
+
+    // The two header columns rendered as compact cards
+    > .o_group > .o_inner_group {
+        border-collapse: separate;
+        border-spacing: 0;
+        margin-bottom: 0.5rem;
+        padding: 0.35rem 0.75rem;
+        background: #fff;
+        border: 1px solid $cl-border;
+        border-radius: 0.4rem;
+        box-shadow: 0 1px 2px rgba(16, 24, 40, 0.04);
+
+        // Odoo 16 renders inner groups as a CSS grid of .o_cell (not a table).
+        // Label column: fixed so all inputs align.
+        grid-template-columns: 9rem minmax(0, 1fr);
+        row-gap: 0.1rem;
+
+        .o_cell {
+            align-self: center;
+        }
+
+        // Labels: small caps. .o_td_label is a custom wrapper (e.g. due date)
+        // and must NOT get a width of its own.
+        .o_wrap_label .o_form_label,
+        .o_td_label .o_form_label,
+        .o_td_label label,
+        .o_wrap_label label {
+            margin: 0;
+            padding-right: 0.5rem;
+            font-size: 0.68rem;
+            font-weight: 600;
+            line-height: 1.2;
+            color: $cl-muted;
+            text-transform: uppercase;
+            letter-spacing: 0.03em;
+        }
+
+        // Inputs: compact, flat, visible affordance on hover/focus
+        .o_field_widget {
+            margin-bottom: 0;
+
+            .o_input,
+            input.o_input {
+                min-height: 24px;
+                height: 24px;
+                padding: 0 0.35rem;
+                font-size: 0.85rem;
+                background-color: $cl-surface;
+                border: 1px solid transparent;
+                border-radius: 0.25rem;
+                transition: border-color 0.15s ease, box-shadow 0.15s ease, background-color 0.15s ease;
+            }
+
+            .o_input:hover {
+                border-color: $cl-border;
+            }
+
+            .o_input:focus,
+            .o_input:focus-within {
+                background-color: #fff;
+                border-color: $cl-accent;
+                box-shadow: 0 0 0 2px rgba($cl-accent, 0.15);
+            }
+        }
+
+        // Read-only values look like plain text
+        .o_field_widget.o_readonly_modifier {
+            font-size: 0.85rem;
+            color: #374151;
+        }
+
+        // Tooltip "?" markers are noise at this density
+        sup.o_form_label_help,
+        .o_form_label sup {
+            display: none;
+        }
+    }
+
+    // Lines notebook: more room, tighter chrome
+    .o_notebook {
+        margin-top: 0.25rem;
+
+        .nav-tabs .nav-link {
+            padding: 0.35rem 0.9rem;
+            font-weight: 500;
+        }
+
+        .nav-tabs .nav-link.active {
+            border-bottom: 2px solid $cl-accent;
+        }
+    }
+}
+
+// Invoice lines: one-line "Etiqueta" with an expand icon (see move_form_lines.js)
+.o_form_view .o_form_sheet:has(.o_cl_doc_header) [name="invoice_line_ids"] {
+    tr.o_data_row:not(.o_is_line_section):not(.o_is_line_note):not(.o_selected_row) td.o_data_cell[name="name"]:not(.o_selected_cell) {
+        position: relative;
+        padding-right: 1.9rem;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap !important; // core sets pre-wrap on .o_list_text cells
+
+        // Every descendant: the text node wrapper sits several levels down
+        // and carries its own white-space (core: pre-wrap / word-break).
+        * {
+            white-space: nowrap !important;
+            word-break: normal !important;
+            overflow-wrap: normal !important;
+        }
+
+        > *,
+        .o_field_widget {
+            display: block;
+            overflow: hidden;
+            text-overflow: ellipsis;
+        }
+
+        &::after {
+            content: "\f065"; // fa-expand
+            font-family: FontAwesome;
+            position: absolute;
+            top: 50%;
+            right: 0.45rem;
+            transform: translateY(-50%);
+            font-size: 0.75rem;
+            color: $cl-muted;
+            cursor: pointer;
+            opacity: 0.55;
+        }
+
+        &:hover::after {
+            opacity: 1;
+            color: $cl-accent;
+        }
+
+        &.o_cl_name_expanded {
+            &,
+            > *,
+            .o_field_widget,
+            * {
+                white-space: pre-wrap !important;
+                overflow: visible;
+                text-overflow: clip;
+            }
+
+            &::after {
+                content: "\f066"; // fa-compress
+                top: 0.6rem;
+                transform: none;
+            }
+        }
+    }
+}
+
+// Row being edited: normal multi-line textarea, no scrollbar, no icon
+.o_form_view .o_form_sheet:has(.o_cl_doc_header) [name="invoice_line_ids"] tr.o_selected_row td.o_data_cell[name="name"] {
+    white-space: normal;
+
+    textarea {
+        white-space: pre-wrap;
+        overflow: hidden;
+        resize: none;
+        min-height: 2.6rem;
+    }
+}

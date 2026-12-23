@@ -123,6 +123,8 @@ Facturación Electrónica para Chile. Mayor información en https://globalrespon
             "l10n_cl_fe/static/src/js/dte_document_list.js",
             "l10n_cl_fe/static/src/js/rut_lookup_field.js",
             "l10n_cl_fe/static/src/xml/dte_document_list_buttons.xml",
+            "l10n_cl_fe/static/src/scss/move_form.scss",
+            "l10n_cl_fe/static/src/js/move_form_lines.js",
         ],
         'web.assets_qweb': [
             'l10n_cl_fe/static/src/xml/**/*',
