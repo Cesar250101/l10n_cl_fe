@@ -305,3 +305,43 @@ class TestSiiRcvPurchase(AccountTestInvoicingCommon):
             with self.assertRaisesRegex(UserError, "m.ximo de sesiones"):
                 with SiiRcvClient(self.firma, self.company):
                     pass
+
+    def test_cron_imports_and_stores_difference_on_journal(self):
+        with self._patched_client():
+            self.env["account.journal"]._cron_sii_rcv_sync()
+        self.assertTrue(self._move(33, 66190), "the cron must import the SII documents")
+        # Imported bills are drafts, so the book is empty: every document type with RCV documents differs.
+        self.assertEqual(self.journal.sii_rcv_diff_types, 3)
+        self.assertAlmostEqual(self.journal.sii_rcv_diff_amount, 11900 + 363500 + 20000)
+        self.assertFalse(self.journal.sii_rcv_error)
+        self.assertTrue(self.journal.sii_rcv_checked_at)
+        data = self.journal._get_journal_dashboard_data_batched()[self.journal.id]
+        self.assertEqual(data["sii_rcv_diff_types"], 3)
+        self.assertIn("395.400", data["sii_rcv_diff_amount"].replace(",", "."))
+
+    def test_cron_matching_book_shows_no_difference(self):
+        with self._patched_client(), mock.patch.object(
+                type(self.env["sii.rcv.purchase.wizard"]), "_book_summary",
+                lambda wizard, period: ({
+                    33: {"book_count": 2, "book_untaxed": 0, "book_tax": 0, "book_total": 363500},
+                    61: {"book_count": 1, "book_untaxed": 0, "book_tax": 0, "book_total": -11900},
+                    34: {"book_count": 1, "book_untaxed": 0, "book_tax": 0, "book_total": 20000},
+                }, "test")):
+            self.env["account.journal"]._cron_sii_rcv_sync()
+        self.assertEqual(self.journal.sii_rcv_diff_types, 0)
+        self.assertAlmostEqual(self.journal.sii_rcv_diff_amount, 0)
+
+    def test_cron_records_sii_error_on_journal(self):
+        with self._patched_client(), mock.patch.object(
+                SiiRcvClient, "get_summary", side_effect=UserError("SII fuera de servicio")):
+            self.env["account.journal"]._cron_sii_rcv_sync()
+        self.assertIn("SII fuera de servicio", self.journal.sii_rcv_error)
+        data = self.journal._get_journal_dashboard_data_batched()[self.journal.id]
+        self.assertTrue(data["sii_rcv_error"])
+
+    def test_cron_skips_company_without_signature(self):
+        self.firma.state = "expired"
+        with self._patched_client():
+            self.env["account.journal"]._cron_sii_rcv_sync()
+        self.assertFalse(self.journal.sii_rcv_checked_at)
+        self.assertFalse(self._move(33, 66190))

@@ -1,7 +1,10 @@
 import logging
 
+from dateutil.relativedelta import relativedelta
+
 from odoo import api, fields, models
 from odoo.exceptions import UserError
+from odoo.tools.misc import format_datetime
 
 _logger = logging.getLogger(__name__)
 
@@ -37,6 +40,13 @@ class AccountJournal(models.Model):
         string="Usar descripción de variante",
         help="Usa el nombre del producto y sus atributos de variante como descripción por defecto de las líneas de facturas de cliente. Las descripciones editadas a mano se conservan.",
     )
+
+    # Last scheduled comparison between the SII Registro de Compras and the purchase book (current month).
+    sii_rcv_period = fields.Char(string="Período RCV comparado", readonly=True, copy=False)
+    sii_rcv_diff_types = fields.Integer(string="Tipos con diferencia RCV", readonly=True, copy=False)
+    sii_rcv_diff_amount = fields.Float(string="Diferencia RCV vs Libro", readonly=True, copy=False)
+    sii_rcv_checked_at = fields.Datetime(string="Última consulta RCV", readonly=True, copy=False)
+    sii_rcv_error = fields.Char(string="Error consulta RCV", readonly=True, copy=False)
 
     def write(self, vals):
         res = super().write(vals)
@@ -87,3 +97,65 @@ class AccountJournal(models.Model):
 
     def action_open_sii_rcv_summary(self):
         return self._open_sii_rcv_wizard("summary")
+
+    # -- scheduled RCV sync ---------------------------------------------------
+    @api.model
+    def _cron_sii_rcv_sync(self):
+        """Import the SII Registro de Compras (previous and current month) and store the book difference.
+
+        One purchase journal per active company: the first one that uses documents.
+        """
+        # Every company is synced, whatever companies the cron user is allowed to switch to.
+        journals = self.sudo().search(
+            [("type", "=", "purchase"), ("use_documents", "=", True), ("company_id.active", "=", True)],
+            order="company_id, sequence, id")
+        companies = set()
+        for journal in journals:
+            if journal.company_id.id in companies:
+                continue
+            companies.add(journal.company_id.id)
+            # No commit here: ir.cron commits at the end and each period runs in its own savepoint.
+            journal._sii_rcv_sync()
+
+    def _sii_rcv_sync(self):
+        self.ensure_one()
+        wizard_model = self.env["sii.rcv.purchase.wizard"].with_company(self.company_id)
+        today = fields.Date.context_today(self)
+        snapshot = {}
+        for day in (today - relativedelta(months=1), today):
+            wizard = wizard_model.create({
+                "mode": "import",
+                "company_id": self.company_id.id,
+                "journal_id": self.id,
+                "month": str(day.month),
+                "year": str(day.year),
+            })
+            if not wizard._valid_firmas():
+                return False
+            values = {
+                "sii_rcv_period": wizard._period_label(),
+                "sii_rcv_checked_at": fields.Datetime.now(),
+                "sii_rcv_error": False,
+            }
+            try:
+                with self.env.cr.savepoint():
+                    values["sii_rcv_diff_types"], values["sii_rcv_diff_amount"] = wizard._sync_period()
+            except Exception as error:  # noqa: BLE001 - a failing company must not stop the others
+                _logger.exception("RCV sync failed for journal %s, period %s", self.id, wizard._period())
+                values["sii_rcv_error"] = str(error.args[0] if error.args else error)[:250]
+            if day == today:
+                snapshot = values
+        self.write(snapshot)
+        return True
+
+    def _fill_sale_purchase_dashboard_data(self, dashboard_data):
+        super()._fill_sale_purchase_dashboard_data(dashboard_data)
+        for journal in self.filtered(lambda j: j.type == "purchase" and j.sii_rcv_checked_at):
+            currency = journal.currency_id or journal.company_id.currency_id
+            dashboard_data[journal.id].update({
+                "sii_rcv_period": journal.sii_rcv_period,
+                "sii_rcv_diff_types": journal.sii_rcv_diff_types,
+                "sii_rcv_diff_amount": currency.format(journal.sii_rcv_diff_amount),
+                "sii_rcv_error": journal.sii_rcv_error or False,
+                "sii_rcv_checked_at": format_datetime(self.env, journal.sii_rcv_checked_at),
+            })

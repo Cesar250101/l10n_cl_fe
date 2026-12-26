@@ -130,12 +130,15 @@ class SiiRcvPurchaseWizard(models.TransientModel):
     def _fmt(self, amount):
         return format_clp(amount, self.company_id.currency_id.symbol or "$")
 
-    def _get_firma(self):
+    def _valid_firmas(self):
         today = fields.Date.context_today(self)
-        firmas = self.env["sii.firma"].sudo().search(
+        return self.env["sii.firma"].sudo().search(
             [("company_ids", "=", self.company_id.id), ("state", "=", "valid"), ("active", "=", True)],
             order="priority DESC, id DESC",
         ).filtered(lambda f: not f.expire_date or f.expire_date >= today)
+
+    def _get_firma(self):
+        firmas = self._valid_firmas()
         if not firmas:
             raise UserError(_(
                 "La compañía %s no tiene una firma electrónica vigente. "
@@ -206,14 +209,39 @@ class SiiRcvPurchaseWizard(models.TransientModel):
     def action_import(self):
         self.ensure_one()
         period = self._period()
-        documents = []
         with self._client() as client:
-            for code in self._summary_codes(client.get_summary(period)):
-                documents += [(code, row) for row in client.get_purchase_detail(period, code)]
+            self._import_documents(client, period, client.get_summary(period))
+        return self._reopen()
+
+    def _import_documents(self, client, period, summary):
+        """Create the missing bills of the period and keep one result line per SII document."""
+        documents = []
+        for code in self._summary_codes(summary):
+            documents += [(code, row) for row in client.get_purchase_detail(period, code)]
         documents.sort(key=lambda doc: IMPORT_PRIORITY.get(doc[0], 0))
         results = [self._import_row(code, row) for code, row in documents]
         self.write({"line_ids": [(5, 0, 0)] + [(0, 0, vals) for vals in results], "mode": "import"})
-        return self._reopen()
+
+    def _sync_period(self):
+        """Scheduled sync: import the period and compare it with the book in a single SII session.
+
+        Returns ``(mismatched_types, diff_amount)``: document types whose count or total differs, and the
+        sum of the absolute total differences of those types.
+        """
+        self.ensure_one()
+        period = self._period()
+        with self._client() as client:
+            summary = client.get_summary(period)
+            self._import_documents(client, period, summary)
+        self._write_summary(summary, period)
+        mismatched, amount = 0, 0.0
+        currency = self.company_id.currency_id
+        for line in self.summary_line_ids:
+            diff = currency.round(line.diff_total)
+            if diff or line.diff_count:
+                mismatched += 1
+                amount += abs(diff)
+        return mismatched, amount
 
     def _doc_type_label(self, code):
         doc_class = self.env["sii.document_class"].search([("sii_code", "=", code)], limit=1)
@@ -410,6 +438,12 @@ class SiiRcvPurchaseWizard(models.TransientModel):
         period = self._period()
         with self._client() as client:
             summary = client.get_summary(period)
+        self._write_summary(summary, period)
+        self.summary_html = self._render_summary()
+        return self._reopen()
+
+    def _write_summary(self, summary, period):
+        """Per document type comparison between the SII summary and the purchase book."""
         rcv = {}
         for row in summary:
             code = int(row.get("rsmnTipoDocInteger") or 0)
@@ -451,8 +485,6 @@ class SiiRcvPurchaseWizard(models.TransientModel):
             "draft_count": len(drafts),
             "draft_total": sum(-m.amount_total if m.move_type == "in_refund" else m.amount_total for m in drafts),
         })
-        self.summary_html = self._render_summary()
-        return self._reopen()
 
     def _render_summary(self):
         """Summary HTML: status banner, KPI cards and the two comparison tables."""

@@ -137,6 +137,26 @@
                        groups="account.group_account_invoice">Resumen RCV vs Libro</a>
                 </t>
             </xpath>
+            <xpath expr="//t[@t-name='JournalBodySalePurchase']//div[@t-if='dashboard.number_late']" position="after">
+                <div class="row" t-if="journal_type == 'purchase' and dashboard.sii_rcv_period"
+                     groups="account.group_account_invoice">
+                    <div class="col overflow-hidden text-start">
+                        <a type="object" name="action_open_sii_rcv_summary"
+                           t-attf-title="Registro de Compras SII vs Libro de Compras, {{ dashboard.sii_rcv_period }}. Última consulta: {{ dashboard.sii_rcv_checked_at }}{{ dashboard.sii_rcv_error ? '. ' + dashboard.sii_rcv_error : '' }}">
+                            <t t-if="dashboard.sii_rcv_error">RCV SII: error al consultar</t>
+                            <t t-elif="dashboard.sii_rcv_diff_types">
+                                Dif. RCV vs Libro (<t t-esc="dashboard.sii_rcv_diff_types"/> tipo<t t-if="dashboard.sii_rcv_diff_types != 1">s</t>)
+                            </t>
+                            <t t-else="">RCV cuadra con el Libro</t>
+                        </a>
+                    </div>
+                    <div class="col-auto text-end" t-if="!dashboard.sii_rcv_error">
+                        <span t-attf-class="o_kanban_monetary {{ dashboard.sii_rcv_diff_types ? 'text-danger' : 'text-success' }}">
+                            <t t-esc="dashboard.sii_rcv_diff_amount"/>
+                        </span>
+                    </div>
+                </div>
+            </xpath>
         </field>
     </record>
 </odoo>
