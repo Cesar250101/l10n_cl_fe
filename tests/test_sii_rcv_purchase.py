@@ -345,3 +345,73 @@ class TestSiiRcvPurchase(AccountTestInvoicingCommon):
             self.env["account.journal"]._cron_sii_rcv_sync()
         self.assertFalse(self.journal.sii_rcv_checked_at)
         self.assertFalse(self._move(33, 66190))
+
+    # -- book period (simple_api_base_service / l10n_cl_libros_contables) ------
+    def _require_book_period(self):
+        if "simple_api_base_service.periodolibro" not in self.env \
+                or "periodo_libro" not in self.env["account.move"]._fields:
+            self.skipTest("simple_api_base_service / simple_api_rcv not installed")
+        if "l10n_cl.purchase.book.wizard" not in self.env:
+            self.skipTest("l10n_cl_libros_contables not installed")
+        Period = self.env["simple_api_base_service.periodolibro"].sudo().with_context(active_test=False)
+        # Start from a known state: no period 202612 at all.
+        Period.search([("name", "=", "202612")]).write({"name": "X202612"})
+        return Period
+
+    def test_import_assigns_book_period_of_another_company(self):
+        Period = self._require_book_period()
+        # Book periods are usually created once, in the main company, and shared by every company.
+        period = Period.create({"name": "202612", "company_id": self.env.ref("base.main_company").id})
+        with self._patched_client():
+            self._wizard().action_import()
+        for code, folio in ((33, 66190), (33, 777), (61, 12)):
+            self.assertEqual(self._move(code, folio).periodo_libro, period)
+
+    def test_import_prefers_book_period_of_own_company(self):
+        Period = self._require_book_period()
+        Period.create({"name": "202612", "company_id": self.env.ref("base.main_company").id})
+        own = Period.create({"name": "202612", "company_id": self.company.id})
+        with self._patched_client():
+            self._wizard().action_import()
+        self.assertEqual(self._move(33, 66190).periodo_libro, own)
+
+    def test_import_creates_missing_book_period(self):
+        Period = self._require_book_period()
+        with self._patched_client():
+            self._wizard().action_import()
+        period = Period.search([("name", "=", "202612")])
+        self.assertEqual(len(period), 1)
+        self.assertFalse(period.company_id, "a period created by the import is shared by every company")
+        self.assertEqual(self._move(33, 66190).periodo_libro, period)
+
+    def test_import_assigns_period_to_existing_bill_without_one(self):
+        Period = self._require_book_period()
+        with self._patched_client():
+            self._wizard().action_import()
+            bill, refund = self._move(33, 66190), self._move(61, 12)
+            november = Period.create({"name": "202611"})
+            bill.periodo_libro = False
+            refund.periodo_libro = november
+            self._wizard().action_import()
+        december = Period.search([("name", "=", "202612")])
+        self.assertEqual(bill.periodo_libro, december)
+        self.assertEqual(refund.periodo_libro, november, "an assigned book period is never overwritten")
+
+    def test_summary_compares_by_book_period_not_invoice_date(self):
+        Period = self._require_book_period()
+        Period.create({"name": "202612", "company_id": self.env.ref("base.main_company").id})
+        with self._patched_client():
+            self._wizard().action_import()
+            moves = self._move(33, 66190) | self._move(33, 777) | self._move(61, 12)
+            # A November invoice received in December: RCV period 202612, invoice date in November.
+            self._move(33, 777).invoice_date = date(2026, 11, 30)
+            self.env.flush_all()
+            self.env.cr.execute("UPDATE account_move SET state = 'posted' WHERE id IN %s", [tuple(moves.ids)])
+            self.env.invalidate_all()
+            wizard = self._wizard()
+            wizard.action_summary()
+        lines = {l.doc_type_code: l for l in wizard.summary_line_ids}
+        self.assertIn("Libro de Compras", wizard.book_source)
+        self.assertEqual((lines[33].rcv_count, lines[33].book_count, lines[33].diff_count), (2, 2, 0))
+        self.assertAlmostEqual(lines[33].diff_total, 0)
+        self.assertAlmostEqual(lines[61].diff_total, 0)

@@ -219,7 +219,10 @@ class SiiRcvPurchaseWizard(models.TransientModel):
         for code in self._summary_codes(summary):
             documents += [(code, row) for row in client.get_purchase_detail(period, code)]
         documents.sort(key=lambda doc: IMPORT_PRIORITY.get(doc[0], 0))
-        results = [self._import_row(code, row) for code, row in documents]
+        # The SII files a document in the period it was received, which may not be the month of its
+        # date: the book must use that same period, so every imported bill gets it.
+        book_period = self._book_period(period, create=bool(documents))
+        results = [self._import_row(code, row, book_period) for code, row in documents]
         self.write({"line_ids": [(5, 0, 0)] + [(0, 0, vals) for vals in results], "mode": "import"})
 
     def _sync_period(self):
@@ -247,7 +250,7 @@ class SiiRcvPurchaseWizard(models.TransientModel):
         doc_class = self.env["sii.document_class"].search([("sii_code", "=", code)], limit=1)
         return "%s · %s" % (code, doc_class.name) if doc_class else str(code)
 
-    def _import_row(self, code, row):
+    def _import_row(self, code, row, book_period=None):
         body, dv = _rut_parts(row.get("detRutDoc"), row.get("detDvDoc"))
         vals = {
             "doc_type_code": code,
@@ -265,6 +268,9 @@ class SiiRcvPurchaseWizard(models.TransientModel):
             try:
                 with self.env.cr.savepoint():
                     move, state = self._get_or_create_move(code, row, vals)
+                    if book_period and not move.periodo_libro:
+                        # Never overwrite a period the user already assigned.
+                        move.periodo_libro = book_period
                 vals.update(state=state, move_id=move.id)
                 if state == "updated":
                     vals["message"] = _("Se agregó la referencia al documento original.")
@@ -536,15 +542,35 @@ class SiiRcvPurchaseWizard(models.TransientModel):
 
     def _purchase_book_rows(self, period):
         """Rows of the purchase book report when that module and the book period exist, else None."""
-        if "l10n_cl.purchase.book.wizard" not in self.env or "periodo_libro" not in self.env["account.move"]._fields:
+        if "l10n_cl.purchase.book.wizard" not in self.env:
             return None
-        if "simple_api_base_service.periodolibro" not in self.env:
-            return None
-        periodo = self.env["simple_api_base_service.periodolibro"].search(
-            [("name", "=", period), ("company_id", "=", self.company_id.id)], limit=1)
+        periodo = self._book_period(period)
         if not periodo:
             return None
         return self.env["l10n_cl.purchase.book.wizard"].with_company(self.company_id).get_purchase_book_data(periodo.id)
+
+    def _book_period(self, period, create=False):
+        """Book period record (``simple_api_base_service.periodolibro``) named ``period``.
+
+        Book periods are usually created once and shared by every company, so the lookup prefers the
+        wizard's company, then a period without company, then any company. With ``create``, a missing
+        period is created without company. Empty when the book period modules are not installed.
+        """
+        if "simple_api_base_service.periodolibro" not in self.env:
+            return None
+        if "periodo_libro" not in self.env["account.move"]._fields:
+            return None
+        Period = self.env["simple_api_base_service.periodolibro"].sudo()
+        periods = Period.search([("name", "=", period)], order="id")
+        for candidate in (
+                periods.filtered(lambda p: p.company_id == self.company_id),
+                periods.filtered(lambda p: not p.company_id),
+                periods):
+            if candidate:
+                return candidate[:1]
+        if create:
+            return Period.create({"name": period, "company_id": False})
+        return Period
 
     def _group_book_rows(self, rows):
         names = {dc.name: dc.sii_code for dc in self.env["sii.document_class"].search([])}
