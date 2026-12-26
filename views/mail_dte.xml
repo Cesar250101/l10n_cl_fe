@@ -50,7 +50,7 @@
                 <field name="write_date" optional="hide"/>
                 <field name="write_uid" optional="hide"/>
                 <button
-                    name="accept_document"
+                    name="action_open_accept_wizard"
                     string="Aceptar"
                     type="object"
                     attrs="{'invisible':[('state', '!=', 'draft')]}"
@@ -120,7 +120,7 @@
                 <header>
                     <field name='state' widget="statusbar" />
                     <button
-                        name="accept_document"
+                        name="action_open_accept_wizard"
                         string="Aceptar"
                         type="object"
                         attrs="{'invisible':[('state', '!=', 'draft')]}"

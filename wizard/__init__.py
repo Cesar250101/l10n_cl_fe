@@ -3,6 +3,7 @@ from . import journal_config_wizard
 from . import masive_send_dte
 from . import masive_dte_process
 from . import masive_dte_accept
+from . import dte_accept_wizard
 from . import mail_compose_message
 from . import notas
 from . import sale_make_invoice_advance

@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+    <record id="view_mail_message_dte_accept_wizard_form" model="ir.ui.view">
+        <field name="name">mail.message.dte.accept.wizard.form</field>
+        <field name="model">mail.message.dte.accept.wizard</field>
+        <field name="arch" type="xml">
+            <form string="Aceptar documentos">
+                <field name="has_replacements" invisible="1"/>
+                <field name="has_forced_post" invisible="1"/>
+                <div class="alert alert-warning" role="alert" attrs="{'invisible': [('has_replacements', '=', False)]}">
+                    Los siguientes documentos ya existen como factura de proveedor. La factura existente será
+                    reemplazada por el documento que está aceptando (se conservará el mismo registro, pero sus
+                    líneas, impuestos y totales se tomarán del XML), ya que puede corresponder a un documento
+                    importado desde el Registro de Compras (RCV) del SII, que no trae detalle de productos.
+                </div>
+                <div class="alert alert-info" role="alert" attrs="{'invisible': [('has_forced_post', '=', False)]}">
+                    Las facturas con pagos registrados quedarán validadas y se volverán a conciliar con los mismos
+                    pagos.
+                </div>
+                <field name="line_ids" nolabel="1" readonly="1">
+                    <tree create="false" delete="false"
+                          decoration-danger="outcome in ('blocked_totals', 'blocked_multiple')"
+                          decoration-warning="outcome in ('replace', 'replace_paid')"
+                          decoration-muted="outcome == 'skip'">
+                        <field name="document_class_id"/>
+                        <field name="number"/>
+                        <field name="supplier"/>
+                        <field name="bill_id"/>
+                        <field name="bill_state"/>
+                        <field name="currency_id" invisible="1"/>
+                        <field name="bill_amount_total"/>
+                        <field name="bill_line_count"/>
+                        <field name="outcome"/>
+                        <field name="reason"/>
+                        <field name="book_warning" optional="show"/>
+                        <field name="po_warning" optional="show"/>
+                    </tree>
+                </field>
+                <group>
+                    <field name="post_choice" widget="radio" options="{'horizontal': true}"/>
+                </group>
+                <footer>
+                    <button name="action_confirm" string="Confirmar" type="object" class="btn-primary"/>
+                    <button string="Cancelar" special="cancel" class="btn-secondary"/>
+                </footer>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_mail_message_dte_accept_wizard" model="ir.actions.act_window">
+        <field name="name">Aceptar documentos</field>
+        <field name="res_model">mail.message.dte.accept.wizard</field>
+        <field name="view_mode">form</field>
+        <field name="view_id" ref="view_mail_message_dte_accept_wizard_form"/>
+        <field name="target">new</field>
+    </record>
+</odoo>

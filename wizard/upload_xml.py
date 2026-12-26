@@ -939,6 +939,47 @@ class UploadXMLWizard(models.TransientModel):
                 _logger.warning("Error en 1 pre con error:  %s" % str(e), exc_info=True)
         return created
 
+    def _ajustar_redondeo_total(self, inv, documento, to_post=True):
+        """Add an IVA rounding line so that ``inv`` totals the XML ``MntTotal``.
+
+        With ``to_post`` the bill is reset to draft before the adjustment and posted again afterwards.
+        Raises ``UserError`` when the total still differs from the XML.
+        """
+        Totales = documento.find("Encabezado/Totales")
+        monto_xml = float(Totales.find("MntTotal").text)
+        if inv.amount_total == monto_xml:
+            return
+        if to_post:
+            inv.button_draft()
+        total_line = inv.line_ids.filtered(lambda a: a.name=='')
+        diff_amount_currency = diff_balance = 0
+        for line in inv.line_ids.filtered('tax_line_id'):
+            if Totales.find("TasaIVA") is not None and line.tax_line_id.amount == float(Totales.find("TasaIVA").text):
+                diff_amount_currency = diff_balance = float(Totales.find("IVA").text) - (line.balance if line.balance >0 else -line.balance)
+                rounding_line_vals = {
+                    'price_unit': diff_amount_currency,
+                    'quantity': 1.0,
+                    'amount_currency': diff_amount_currency,
+                    'partner_id': inv.partner_id.id,
+                    'move_id': inv.id,
+                    'currency_id': inv.currency_id.id,
+                    'company_id': inv.company_id.id,
+                    'company_currency_id': inv.company_id.currency_id.id,
+                    'sequence': 9999,
+                    'name': _('%s (rounding)', line.name),
+                    'account_id': line.account_id.id,
+                }
+                rounding_line = self.env['account.move.line'].with_context(check_move_validity=False).create(rounding_line_vals)
+        if to_post:
+            inv.with_context(restore_mode=True)._post()
+        if inv.amount_total == monto_xml:
+            return
+        raise UserError("No se pudo cuadrar %s-%s, %s != %s" %(
+            inv.document_class_id.name,
+            inv.sii_document_number,
+            inv.amount_total,
+            monto_xml))
+
     def do_create_inv(self):
         created = []
         dtes = self._get_dtes()
@@ -966,41 +1007,8 @@ class UploadXMLWizard(models.TransientModel):
                     inv._onchange_partner_id()
                     inv._onchange_invoice_line_ids()
                     inv._post()
-                Totales = documento.find("Encabezado/Totales")
-                monto_xml = float(Totales.find("MntTotal").text)
                 self.env.cr.commit()
-                if inv.amount_total == monto_xml:
-                    continue
-                if to_post:
-                    inv.button_draft()
-                total_line = inv.line_ids.filtered(lambda a: a.name=='')
-                diff_amount_currency = diff_balance = 0
-                for line in inv.line_ids.filtered('tax_line_id'):
-                    if Totales.find("TasaIVA") is not None and line.tax_line_id.amount == float(Totales.find("TasaIVA").text):
-                        diff_amount_currency = diff_balance = float(Totales.find("IVA").text) - (line.balance if line.balance >0 else -line.balance)
-                        rounding_line_vals = {
-                            'price_unit': diff_amount_currency,
-                            'quantity': 1.0,
-                            'amount_currency': diff_amount_currency,
-                            'partner_id': inv.partner_id.id,
-                            'move_id': inv.id,
-                            'currency_id': inv.currency_id.id,
-                            'company_id': inv.company_id.id,
-                            'company_currency_id': inv.company_id.currency_id.id,
-                            'sequence': 9999,
-                            'name': _('%s (rounding)', line.name),
-                            'account_id': line.account_id.id,
-                        }
-                        rounding_line = self.env['account.move.line'].with_context(check_move_validity=False).create(rounding_line_vals)
-                if to_post:
-                    inv.with_context(restore_mode=True)._post()
-                if inv.amount_total == monto_xml:
-                    continue
-                raise UserError("No se pudo cuadrar %s-%s, %s != %s" %(
-                    inv.document_class_id.name,
-                    inv.sii_document_number,
-                    inv.amount_total,
-                    monto_xml))
+                self._ajustar_redondeo_total(inv, documento, to_post=to_post)
             except Exception as e:
                 msg = "Error en crear 1 factura con error:  %s" % str(e)
                 _logger.warning(msg, exc_info=True)

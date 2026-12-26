@@ -4,8 +4,10 @@ import logging
 import re
 from datetime import datetime
 from dateutil.relativedelta import relativedelta
+from markupsafe import Markup
 from odoo import api, fields, models, registry
 from odoo.exceptions import UserError
+from odoo.tools.misc import format_datetime, formatLang
 from odoo.tools.safe_eval import safe_eval
 from odoo.tools.translate import _
 
@@ -389,12 +391,7 @@ class ProcessMailsDocument(models.Model):
                 val = self.env["sii.dte.upload_xml.wizard"].sudo().create(vals)
                 resp = val.confirm(ret=True)
             created.extend(resp)
-            if r.company_id.dte_service_provider == "SIICERT":
-                r.state = "accepted"
-                continue
-            for i in self.env["account.move"].browse(resp):
-                if i.claim in ["ACD", "ERM", "PAG",False]:
-                    r.state = "accepted"
+            r._update_state_from_moves(self.env["account.move"].browse(resp))
         action = {
             'name': _('Accepted Moves'),
             'type': 'ir.actions.act_window',
@@ -404,6 +401,247 @@ class ProcessMailsDocument(models.Model):
         if created:
             action['domain'] = [('id', 'in', created)]
         return action
+
+    # ------------------------------------------------------------------
+    # Acceptance that replaces an existing supplier bill (for example an RCV import without product detail)
+    # ------------------------------------------------------------------
+
+    def _update_state_from_moves(self, moves):
+        """Mark the document accepted following the claim of its bills (the acceptance rule of accept_document)."""
+        self.ensure_one()
+        if self.company_id.dte_service_provider == "SIICERT":
+            self.state = "accepted"
+            return
+        for move in moves:
+            if move.claim in ["ACD", "ERM", "PAG", False]:
+                self.state = "accepted"
+
+    def _issuer_vat_variants(self):
+        """`vat` values the issuer may have on res.partner, built like the RCV purchase import."""
+        self.ensure_one()
+        rut = re.sub(r"[^0-9K]", "", (self.get_doc_rut() or "").upper())
+        if len(rut) < 2:
+            return []
+        return self.env["sii.rcv.purchase.wizard"]._vat_variants(rut[:-1].lstrip("0"), rut[-1])
+
+    def _find_existing_bill(self):
+        """Supplier bills or credit notes of the same company, issuer, document class and folio."""
+        self.ensure_one()
+        moves = self.env["account.move"]
+        vats = self._issuer_vat_variants()
+        if not vats or not self.document_class_id or not (self.number or "").isdigit():
+            return moves
+        return moves.search(
+            [
+                ("company_id", "=", self.company_id.id),
+                ("move_type", "in", ("in_invoice", "in_refund")),
+                ("state", "!=", "cancel"),
+                ("document_class_id", "=", self.document_class_id.id),
+                ("sii_document_number", "=", int(self.number)),
+                ("commercial_partner_id.vat", "in", vats),
+            ],
+            order="id",
+        )
+
+    def _accept_upload_wizard(self):
+        """Upload wizard prepared exactly as accept_document prepares it."""
+        self.ensure_one()
+        return (
+            self.env["sii.dte.upload_xml.wizard"]
+            .sudo()
+            .create(
+                {
+                    "xml_file": self.xml.encode("ISO-8859-1"),
+                    "filename": self.dte_id.name,
+                    "pre_process": False,
+                    "document_id": self.id,
+                    "option": "accept",
+                }
+            )
+        )
+
+    @staticmethod
+    def _xml_documento(wizard):
+        dtes = wizard._get_dtes()
+        documento = dtes[0].find("Documento") if dtes else None
+        if documento is None:
+            raise UserError(_("El XML del documento no contiene un DTE."))
+        return documento
+
+    def _xml_total(self):
+        documento = self._xml_documento(self._accept_upload_wizard())
+        return float(documento.find("Encabezado/Totales/MntTotal").text)
+
+    @staticmethod
+    def _bill_has_product_detail(bill):
+        return any(line.display_type == "product" and line.product_id for line in bill.invoice_line_ids)
+
+    def _classify_acceptance(self):
+        """Return ``(outcome, bills, reason)`` describing what accepting this document does.
+
+        Outcomes: create, link_only, replace, replace_paid, blocked_totals, blocked_multiple, skip.
+        """
+        self.ensure_one()
+        no_bill = self.env["account.move"]
+        if self.state != "draft":
+            return "skip", no_bill, _("El documento ya no está en estado Recibido.")
+        bills = self._find_existing_bill()
+        if not bills:
+            return "create", no_bill, _("No existe una factura para este documento; se creará desde el XML.")
+        if len(bills) > 1:
+            return (
+                "blocked_multiple",
+                bills,
+                _("Existe más de una factura para este documento (%s); revíselas antes de aceptar.")
+                % ", ".join(bills.mapped("display_name")),
+            )
+        if self._bill_has_product_detail(bills):
+            return "link_only", bills, _("La factura ya tiene detalle de productos; solo se vinculará al documento.")
+        if bills._get_reconciled_amls():
+            total_xml = self._xml_total()
+            currency = bills.currency_id or self.company_id.currency_id
+            if currency.compare_amounts(bills.amount_total, total_xml) != 0:
+                return (
+                    "blocked_totals",
+                    bills,
+                    _("La factura tiene pagos y su total (%s) es distinto del total del XML (%s).")
+                    % (formatLang(self.env, bills.amount_total, currency_obj=currency),
+                       formatLang(self.env, total_xml, currency_obj=currency)),
+                )
+            return (
+                "replace_paid",
+                bills,
+                _("La factura no tiene detalle de productos y tiene pagos; se reemplazará y se volverá a conciliar."),
+            )
+        return (
+            "replace",
+            bills,
+            _("La factura no tiene detalle de productos (posible registro del RCV); se reemplazará con el XML."),
+        )
+
+    def _bill_warnings(self, bill):
+        """Warnings shown in the accept dialog for ``bill``: submitted purchase book and lost PO links."""
+        self.ensure_one()
+        book_warning = po_warning = False
+        books = (
+            self.env["account.move.book"]
+            .sudo()
+            .search([("move_ids", "in", bill.ids), ("state", "not in", ("draft", "NoEnviado", "Anulado"))])
+        )
+        if books:
+            states = dict(books._fields["state"]._description_selection(self.env))
+            book_warning = " ".join(
+                _("La factura pertenece al Libro de Compras %s en estado %s.")
+                % (book.periodo_tributario, states.get(book.state, book.state))
+                for book in books
+            )
+        lost = bill.invoice_line_ids.mapped("purchase_line_id") - self.invoice_line_ids.mapped("purchase_line_id")
+        if lost:
+            po_warning = _(
+                "La factura tiene líneas vinculadas a órdenes de compra que el XML no trae; esos vínculos se perderán."
+            )
+        return {"book_warning": book_warning, "po_warning": po_warning}
+
+    # Keys of _get_data that must not change on a bill that already exists.
+    _REPLACE_KEEP_KEYS = (
+        "move_type",
+        "partner_id",
+        "journal_id",
+        "company_id",
+        "amount_untaxed",
+        "amount_total",
+        "purchase_to_done",
+    )
+
+    def _replace_bill_from_xml(self, bill, post_choice="draft", origin="manual"):
+        """Replace the lines, taxes and totals of ``bill`` with the XML of this document, keeping the record.
+
+        Runs inside a savepoint and never commits: any error leaves ``bill`` as it was.
+        ``post_choice`` is the state chosen in the dialog; posting is applied by a later increment, so the
+        bill is left in draft for now.
+        """
+        self.ensure_one()
+        bill.ensure_one()
+        if bill._get_reconciled_amls():
+            raise UserError(
+                _("La factura %s tiene pagos registrados; su reemplazo aún no está disponible.") % bill.display_name
+            )
+        wizard = self._accept_upload_wizard()
+        documento = self._xml_documento(wizard)
+        currency = bill.currency_id or bill.company_id.currency_id
+        previous_total = bill.amount_total
+        previous_lines = len(bill.invoice_line_ids.filtered(lambda line: line.display_type == "product"))
+        with self.env.cr.savepoint():
+            data = wizard.with_company(bill.company_id)._get_data(documento, bill.company_id)
+            for key in self._REPLACE_KEEP_KEYS:
+                data.pop(key, None)
+            if bill.state == "posted":
+                bill.button_draft()
+            bill.write(data)
+            wizard._ajustar_redondeo_total(bill, documento, to_post=False)
+            origins = {"manual": _("aceptación manual"), "automatic": _("aceptación automática")}
+            bill.message_post(
+                body=Markup("<p>%s</p><ul><li>%s</li><li>%s</li><li>%s</li><li>%s</li></ul>")
+                % (
+                    _("Contenido reemplazado desde el XML del documento recibido %s.")
+                    % ("%s %s" % (self.document_class_id.name or "", self.number or "")).strip(),
+                    _("Total anterior: %s") % formatLang(self.env, previous_total, currency_obj=currency),
+                    _("Líneas anteriores: %s") % previous_lines,
+                    _("Origen: %s") % origins.get(origin, origin),
+                    _("Confirmado por %s el %s") % (self.env.user.name, format_datetime(self.env, fields.Datetime.now())),
+                )
+            )
+        return bill
+
+    def _send_acceptance_claim(self, moves):
+        """SII acceptance step that do_create_inv runs after creating bills (claim ACD, receipt and approval)."""
+        if not moves or self.env.context.get("create_only"):
+            return
+        self.env["sii.dte.validar.wizard"].create(
+            {
+                "move_ids": [(6, 0, moves.ids)],
+                "action": "ambas",
+                "claim": "ACD",
+                "estado_dte": "0",
+                "tipo": "account.move",
+            }
+        ).confirm()
+
+    def _accept_existing_bill(self, outcome, bill, post_choice="draft", origin="manual"):
+        """Accept this document against ``bill``: replace its content when the outcome says so, then link."""
+        self.ensure_one()
+        if outcome not in ("replace", "link_only"):
+            raise UserError(_("El reemplazo de facturas con pagos registrados aún no está disponible."))
+        try:
+            self.get_dte_claim()
+        except Exception as e:
+            _logger.warning("Problema al obtener claim desde accept %s" % str(e), exc_info=True)
+        if outcome == "replace":
+            self._replace_bill_from_xml(bill, post_choice, origin)
+        self.move_id = bill
+        if outcome == "replace":
+            self._send_acceptance_claim(bill)
+        self._update_state_from_moves(bill)
+
+    def action_open_accept_wizard(self):
+        """Open the accept dialog with one line per selected document."""
+        lines = []
+        for document in self:
+            outcome, bills, reason = document._classify_acceptance()
+            vals = {"document_id": document.id, "outcome": outcome, "reason": reason}
+            if len(bills) == 1:
+                vals["bill_id"] = bills.id
+                vals.update(document._bill_warnings(bills))
+            lines.append((0, 0, vals))
+        wizard = self.env["mail.message.dte.accept.wizard"].create({"line_ids": lines})
+        return {
+            "name": _("Aceptar documentos"),
+            "type": "ir.actions.act_window",
+            "res_model": "mail.message.dte.accept.wizard",
+            "res_id": wizard.id,
+            "view_mode": "form",
+            "target": "new",
+        }
 
     def reject_document(self):
         for r in self:
