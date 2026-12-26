@@ -23,6 +23,7 @@ _logger = logging.getLogger(__name__)
 
 AUTH_URL = "https://herculesr.sii.cl/cgi_AUT2000/CAutInicio.cgi"
 AUTH_REFERENCE = "https://misiir.sii.cl/cgi_misii/siihome.cgi"
+LOGOUT_URL = "https://zeusr.sii.cl/cgi_AUT2000/autTermino.cgi"
 FACADE_URL = "https://www4.sii.cl/consdcvinternetui/services/data/facadeService/"
 FACADE_NAMESPACE = "cl.sii.sdi.lob.diii.consdcv.data.api.interfaces.FacadeService/"
 USER_AGENT = (
@@ -85,6 +86,8 @@ class SiiRcvClient:
 
     def close(self):
         if self.session is not None:
+            if self.token:
+                self._logout()
             try:
                 self.session.close()
             except Exception:  # pragma: no cover - closing must never fail the caller
@@ -92,6 +95,14 @@ class SiiRcvClient:
         if self.tmp_dir and os.path.isdir(self.tmp_dir):
             shutil.rmtree(self.tmp_dir, ignore_errors=True)
         self.token = None
+
+    def _logout(self):
+        # The SII caps the authenticated sessions per user and refuses new logins
+        # once the cap is reached, so every session we open has to be closed.
+        try:
+            self.session.get(LOGOUT_URL, timeout=TIMEOUT)
+        except requests.exceptions.RequestException as error:
+            _logger.warning("SII RCV logout failed: %s", error.__class__.__name__)
 
     def _write_credentials(self):
         self.tmp_dir = tempfile.mkdtemp(prefix="sii_rcv_")
@@ -127,13 +138,17 @@ class SiiRcvClient:
             return content.decode("latin-1")
 
     def login(self):
-        self._post(
+        response = self._post(
             AUTH_URL,
             data={"referencia": AUTH_REFERENCE},
             cert=(self.cert_path, self.key_path),
         )
         self.token = self.session.cookies.get("TOKEN")
         if not self.token:
+            # A refused login is a 200 page whose only content is an alert().
+            alert = re.search(r"alert\('(.*?)'\)", self._decode(response.content), re.S)
+            if alert:
+                raise UserError(_("El SII no permitió iniciar sesión: %s") % alert.group(1).replace("\\n", "\n"))
             raise UserError(_(
                 "El SII no entregó una sesión al autenticar con el certificado digital. "
                 "Revise que la firma esté vigente y autorizada para la compañía."

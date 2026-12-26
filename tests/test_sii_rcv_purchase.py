@@ -264,12 +264,16 @@ class TestSiiRcvPurchase(AccountTestInvoicingCommon):
             # SII answers latin-1 bytes: the client must fall back from utf-8.
             return mock.Mock(status_code=200, content=json.dumps(detail, ensure_ascii=False).encode("latin-1"))
 
-        with mock.patch.object(requests.Session, "post", autospec=True, side_effect=fake_post):
+        with mock.patch.object(requests.Session, "post", autospec=True, side_effect=fake_post), \
+                mock.patch.object(requests.Session, "get", autospec=True) as logout:
             with SiiRcvClient(self.firma, self.company) as client:
                 tmp_dir = client.tmp_dir
                 self.assertTrue(os.path.isdir(tmp_dir))
                 rows = client.get_purchase_detail("202612", 33)
         self.assertFalse(os.path.exists(tmp_dir))
+        # SII caps open sessions per user: every login must be closed.
+        self.assertEqual(logout.call_count, 1)
+        self.assertIn("autTermino", logout.call_args.args[1])
         self.assertEqual(rows[0]["detRznSoc"], "Comercial Peñalolén")
         self.assertIn("cert", calls[0][1])
         payload = json.loads(calls[1][1]["data"])
@@ -292,3 +296,12 @@ class TestSiiRcvPurchase(AccountTestInvoicingCommon):
                     pass
         self.assertFalse(os.path.exists(holder["cert"][0]))
         self.assertFalse(os.path.exists(holder["cert"][1]))
+
+    def test_client_login_reports_the_sii_message(self):
+        page = ("<script type='text/javascript'> alert('Usted ha superado el m\u00e1ximo de sesiones "
+                "autenticadas.\\n\\nC\u00f3digo 01.01.215.500.720.27.'); location.replace('x'); </script>")
+        answer = mock.Mock(status_code=200, content=page.encode("latin-1"))
+        with mock.patch.object(requests.Session, "post", return_value=answer):
+            with self.assertRaisesRegex(UserError, "m.ximo de sesiones"):
+                with SiiRcvClient(self.firma, self.company):
+                    pass
