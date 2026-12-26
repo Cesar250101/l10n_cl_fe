@@ -1,0 +1,189 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<odoo>
+    <!-- KPI cards shown after an import from the SII purchase register. -->
+    <template id="sii_rcv_purchase_import_kpis" name="RCV: resultado de la importación">
+        <div class="o_sii_rcv">
+            <div class="row g-3 mb-3">
+                <div class="col-6 col-lg-3">
+                    <div class="o_sii_rcv_card card h-100 o_sii_rcv_card_success">
+                        <div class="card-body">
+                            <div class="o_sii_rcv_card_label">Creados</div>
+                            <div class="o_sii_rcv_card_value" t-out="created_count" />
+                            <div class="o_sii_rcv_card_hint">en borrador · <t t-out="created_amount" /></div>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-6 col-lg-3">
+                    <div class="o_sii_rcv_card card h-100 o_sii_rcv_card_info">
+                        <div class="card-body">
+                            <div class="o_sii_rcv_card_label">Ya existían</div>
+                            <div class="o_sii_rcv_card_value" t-out="existing_count" />
+                            <div class="o_sii_rcv_card_hint">no se duplicaron</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-6 col-lg-3">
+                    <div class="o_sii_rcv_card card h-100 o_sii_rcv_card_warning">
+                        <div class="card-body">
+                            <div class="o_sii_rcv_card_label">Referencias agregadas</div>
+                            <div class="o_sii_rcv_card_value" t-out="updated_count" />
+                            <div class="o_sii_rcv_card_hint">notas enlazadas a su documento</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-6 col-lg-3">
+                    <div t-attf-class="o_sii_rcv_card card h-100 #{'o_sii_rcv_card_danger' if error_count else 'o_sii_rcv_card_muted'}">
+                        <div class="card-body">
+                            <div class="o_sii_rcv_card_label">Con error</div>
+                            <div class="o_sii_rcv_card_value" t-out="error_count" />
+                            <div class="o_sii_rcv_card_hint">
+                                <t t-if="error_count">revisa el mensaje de cada fila</t>
+                                <t t-else="">sin problemas</t>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div class="small text-muted mb-2">
+                Período <t t-out="period_label" />. Los documentos con error aparecen primero en la lista.
+            </div>
+        </div>
+    </template>
+
+    <!-- SII purchase register (RCV) vs purchase book, per document type. -->
+    <template id="sii_rcv_purchase_summary" name="RCV: resumen vs libro de compras">
+        <div class="o_sii_rcv">
+            <div t-if="status_ok" class="o_sii_rcv_banner alert alert-success d-flex align-items-center gap-3" role="status">
+                <i class="fa fa-check-circle fa-2x" title="Cuadrado" />
+                <div>
+                    <div class="fw-bold">Cuadrado</div>
+                    <div>El Registro de Compras del SII de <t t-out="period_label" /> coincide con el libro de compras en todos los tipos de documento.</div>
+                </div>
+            </div>
+            <div t-else="" class="o_sii_rcv_banner alert alert-warning d-flex align-items-center gap-3" role="status">
+                <i class="fa fa-exclamation-triangle fa-2x" title="Con diferencias" />
+                <div>
+                    <div class="fw-bold">Con diferencias</div>
+                    <div>
+                        <t t-out="mismatched" /> tipo(s) de documento de <t t-out="period_label" /> no coinciden
+                        entre el SII y el libro de compras. Revisa las filas marcadas con ✗.
+                    </div>
+                </div>
+            </div>
+
+            <div class="row g-3 mb-4">
+                <div class="col-md-4">
+                    <div class="o_sii_rcv_card card h-100 o_sii_rcv_card_info">
+                        <div class="card-body">
+                            <div class="o_sii_rcv_card_label">Registro de Compras SII</div>
+                            <div class="o_sii_rcv_card_value" t-out="fmt(totals['rcv_total'])" />
+                            <div class="o_sii_rcv_card_hint"><t t-out="totals['rcv_count']" /> documentos</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-4">
+                    <div class="o_sii_rcv_card card h-100 o_sii_rcv_card_muted">
+                        <div class="card-body">
+                            <div class="o_sii_rcv_card_label">Libro de compras</div>
+                            <div class="o_sii_rcv_card_value" t-out="fmt(totals['book_total'])" />
+                            <div class="o_sii_rcv_card_hint"><t t-out="totals['book_count']" /> documentos</div>
+                        </div>
+                    </div>
+                </div>
+                <div class="col-md-4">
+                    <div t-attf-class="o_sii_rcv_card card h-100 #{'o_sii_rcv_card_success' if status_ok else 'o_sii_rcv_card_danger'}">
+                        <div class="card-body">
+                            <div class="o_sii_rcv_card_label">Diferencia</div>
+                            <div class="o_sii_rcv_card_value" t-out="fmt(diff_amount)" />
+                            <div class="o_sii_rcv_card_hint"><t t-out="diff_count" /> documentos de diferencia</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <h5 class="o_sii_rcv_title">Comparación por tipo de documento</h5>
+            <table class="table table-sm table-hover align-middle o_sii_rcv_table mb-4">
+                <thead class="table-light">
+                    <tr>
+                        <th>Tipo de documento</th>
+                        <th class="o_sii_rcv_num">Docs SII</th>
+                        <th class="o_sii_rcv_num">Docs Libro</th>
+                        <th class="o_sii_rcv_num">Total SII</th>
+                        <th class="o_sii_rcv_num">Total Libro</th>
+                        <th class="o_sii_rcv_num">Diferencia</th>
+                        <th class="text-center">Estado</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr t-foreach="rows" t-as="row">
+                        <td t-out="row['label']" />
+                        <td t-attf-class="o_sii_rcv_num #{'' if row['rcv_count'] == row['book_count'] else 'text-danger fw-semibold'}" t-out="row['rcv_count']" />
+                        <td t-attf-class="o_sii_rcv_num #{'' if row['rcv_count'] == row['book_count'] else 'text-danger fw-semibold'}" t-out="row['book_count']" />
+                        <td class="o_sii_rcv_num" t-out="fmt(row['rcv_total'])" />
+                        <td class="o_sii_rcv_num" t-out="fmt(row['book_total'])" />
+                        <td t-attf-class="o_sii_rcv_num #{'text-muted' if not row['diff'] else 'text-danger fw-semibold'}" t-out="fmt(row['diff'])" />
+                        <td class="text-center">
+                            <span t-if="row['ok']" class="badge rounded-pill text-bg-success">✓ Cuadra</span>
+                            <span t-else="" class="badge rounded-pill text-bg-danger">✗ Difiere</span>
+                        </td>
+                    </tr>
+                </tbody>
+                <tfoot>
+                    <tr class="o_sii_rcv_total">
+                        <td>Total</td>
+                        <td class="o_sii_rcv_num" t-out="totals['rcv_count']" />
+                        <td class="o_sii_rcv_num" t-out="totals['book_count']" />
+                        <td class="o_sii_rcv_num" t-out="fmt(totals['rcv_total'])" />
+                        <td class="o_sii_rcv_num" t-out="fmt(totals['book_total'])" />
+                        <td t-attf-class="o_sii_rcv_num #{'' if not totals['diff'] else 'text-danger'}" t-out="fmt(totals['diff'])" />
+                        <td />
+                    </tr>
+                </tfoot>
+            </table>
+
+            <h5 class="o_sii_rcv_title">Detalle de montos del SII</h5>
+            <table class="table table-sm table-hover align-middle o_sii_rcv_table mb-3">
+                <thead class="table-light">
+                    <tr>
+                        <th>Tipo de documento</th>
+                        <th class="o_sii_rcv_num">Exento</th>
+                        <th class="o_sii_rcv_num">Neto</th>
+                        <th class="o_sii_rcv_num">IVA recuperable</th>
+                        <th class="o_sii_rcv_num">IVA no recuperable</th>
+                        <th class="o_sii_rcv_num">Total</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    <tr t-foreach="rows" t-as="row">
+                        <td t-out="row['label']" />
+                        <td class="o_sii_rcv_num" t-out="fmt(row['exempt'])" />
+                        <td class="o_sii_rcv_num" t-out="fmt(row['net'])" />
+                        <td class="o_sii_rcv_num" t-out="fmt(row['tax'])" />
+                        <td class="o_sii_rcv_num" t-out="fmt(row['tax_no_rec'])" />
+                        <td class="o_sii_rcv_num" t-out="fmt(row['rcv_total'])" />
+                    </tr>
+                </tbody>
+                <tfoot>
+                    <tr class="o_sii_rcv_total">
+                        <td>Total</td>
+                        <td class="o_sii_rcv_num" t-out="fmt(totals['exempt'])" />
+                        <td class="o_sii_rcv_num" t-out="fmt(totals['net'])" />
+                        <td class="o_sii_rcv_num" t-out="fmt(totals['tax'])" />
+                        <td class="o_sii_rcv_num" t-out="fmt(totals['tax_no_rec'])" />
+                        <td class="o_sii_rcv_num" t-out="fmt(totals['rcv_total'])" />
+                    </tr>
+                </tfoot>
+            </table>
+
+            <div class="o_sii_rcv_note small text-muted">
+                <div><i class="fa fa-info-circle me-1" title="Información" />Fuente del libro: <t t-out="book_source" />.</div>
+                <div>Las notas de crédito se muestran con signo negativo porque restan del total.</div>
+                <div t-if="draft_count" class="mt-1 text-body">
+                    <i class="fa fa-file-text-o me-1" title="Borradores" />
+                    <strong><t t-out="draft_count" /></strong> documento(s) en borrador por
+                    <t t-out="fmt(draft_total)" /> no se consideran en el libro hasta publicarlos.
+                </div>
+            </div>
+        </div>
+    </template>
+</odoo>

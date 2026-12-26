@@ -1,0 +1,115 @@
+// SII purchase register (RCV) import and summary dialogs.
+.o_sii_rcv_form {
+    .o_sii_rcv_period {
+        .o_sii_rcv_period_journal {
+            min-width: 22rem;
+
+            .o_field_widget {
+                width: 100%;
+            }
+        }
+
+        .o_sii_rcv_period_month {
+            min-width: 10rem;
+        }
+
+        .o_sii_rcv_period_year {
+            min-width: 6rem;
+        }
+
+        .form-label {
+            display: block;
+            margin-bottom: 0.25rem;
+        }
+    }
+
+    .o_field_html {
+        width: 100%;
+    }
+}
+
+.o_sii_rcv {
+    font-variant-numeric: tabular-nums;
+
+    .o_sii_rcv_banner {
+        margin-bottom: 1rem;
+    }
+
+    .o_sii_rcv_card {
+        border: 1px solid $border-color;
+        border-left-width: 4px;
+        box-shadow: none;
+
+        .card-body {
+            padding: 0.75rem 1rem;
+        }
+
+        &.o_sii_rcv_card_success {
+            border-left-color: $success;
+        }
+
+        &.o_sii_rcv_card_info {
+            border-left-color: $info;
+        }
+
+        &.o_sii_rcv_card_warning {
+            border-left-color: $warning;
+        }
+
+        &.o_sii_rcv_card_danger {
+            border-left-color: $danger;
+
+            .o_sii_rcv_card_value {
+                color: $danger;
+            }
+        }
+
+        &.o_sii_rcv_card_muted {
+            border-left-color: $gray-400;
+        }
+    }
+
+    .o_sii_rcv_card_label {
+        font-size: 0.8rem;
+        font-weight: 600;
+        text-transform: uppercase;
+        letter-spacing: 0.03em;
+        color: $text-muted;
+    }
+
+    .o_sii_rcv_card_value {
+        font-size: 1.5rem;
+        font-weight: 700;
+        line-height: 1.3;
+        white-space: nowrap;
+    }
+
+    .o_sii_rcv_card_hint {
+        font-size: 0.85rem;
+        color: $text-muted;
+    }
+
+    .o_sii_rcv_title {
+        font-size: 1rem;
+        font-weight: 600;
+        margin-bottom: 0.5rem;
+    }
+
+    .o_sii_rcv_table {
+        th {
+            white-space: nowrap;
+            font-weight: 600;
+        }
+
+        .o_sii_rcv_num {
+            text-align: right;
+            white-space: nowrap;
+        }
+
+        .o_sii_rcv_total td {
+            background-color: $gray-100;
+            font-weight: 700;
+            border-top: 2px solid $border-color;
+        }
+    }
+}

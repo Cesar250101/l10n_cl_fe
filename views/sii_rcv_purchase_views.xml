@@ -1,84 +1,123 @@
 <?xml version="1.0" encoding="utf-8" ?>
 <odoo>
+    <!-- Import: fetch the SII purchase register and create the missing draft bills. -->
     <record id="view_sii_rcv_purchase_wizard_form" model="ir.ui.view">
-        <field name="name">sii.rcv.purchase.wizard.form</field>
+        <field name="name">sii.rcv.purchase.wizard.import.form</field>
         <field name="model">sii.rcv.purchase.wizard</field>
+        <field name="priority">10</field>
         <field name="arch" type="xml">
-            <form string="Registro de Compras SII">
+            <form string="Importar Registro de Compras SII" class="o_sii_rcv_form">
                 <field name="mode" invisible="1" />
-                <group>
-                    <group>
-                        <field name="company_id" invisible="1" />
-                        <field name="journal_id" options="{'no_create': True}" />
-                    </group>
-                    <group>
+                <field name="company_id" invisible="1" />
+                <field name="created_count" invisible="1" />
+                <div class="o_sii_rcv_period d-flex flex-wrap align-items-end gap-3 mb-3">
+                    <div class="o_sii_rcv_period_journal">
+                        <label for="journal_id" class="form-label fw-semibold" />
+                        <field name="journal_id" options="{'no_create': True, 'no_open': True}" />
+                    </div>
+                    <div class="o_sii_rcv_period_month">
+                        <label for="month" class="form-label fw-semibold" />
                         <field name="month" />
-                        <field name="year" options="{'format': false}" />
-                    </group>
-                </group>
-                <div class="text-muted" attrs="{'invisible': [('mode', '!=', 'import')]}">
-                    Consulta el Registro de Compras del SII con el certificado digital de la compañía y crea
-                    en borrador las facturas de proveedor que aún no existen en Odoo.
+                    </div>
+                    <div class="o_sii_rcv_period_year">
+                        <label for="year" class="form-label fw-semibold" />
+                        <field name="year" />
+                    </div>
                 </div>
-                <notebook>
-                    <page string="Resultado de la importación" name="import_result"
-                          attrs="{'invisible': [('line_ids', '=', [])]}">
-                        <group>
-                            <group>
-                                <field name="created_count" />
-                                <field name="existing_count" />
-                                <field name="error_count" />
-                            </group>
-                        </group>
-                        <field name="line_ids">
-                            <tree decoration-danger="state == 'error'" decoration-success="state == 'created'"
-                                  decoration-muted="state == 'existing'">
-                                <field name="doc_type_code" />
-                                <field name="folio" />
-                                <field name="partner_rut" />
-                                <field name="partner_name" />
-                                <field name="date" />
-                                <field name="amount_total" />
-                                <field name="state" />
-                                <field name="message" />
-                                <field name="move_id" invisible="1" />
-                                <button name="action_open_move" type="object" icon="fa-external-link"
-                                        title="Abrir factura" attrs="{'invisible': [('move_id', '=', False)]}" />
-                            </tree>
-                        </field>
-                    </page>
-                    <page string="Resumen RCV vs Libro" name="summary"
-                          attrs="{'invisible': [('summary_line_ids', '=', [])]}">
-                        <group>
-                            <field name="book_source" />
-                        </group>
-                        <field name="summary_line_ids">
-                            <tree decoration-danger="diff_count != 0 or diff_total != 0">
-                                <field name="doc_type_code" />
-                                <field name="doc_type_name" />
-                                <field name="rcv_count" sum="Total" />
-                                <field name="rcv_exempt" sum="Total" />
-                                <field name="rcv_net" sum="Total" />
-                                <field name="rcv_tax" sum="Total" />
-                                <field name="rcv_total" sum="Total" />
-                                <field name="book_count" sum="Total" />
-                                <field name="book_untaxed" sum="Total" />
-                                <field name="book_tax" sum="Total" />
-                                <field name="book_total" sum="Total" />
-                                <field name="diff_count" sum="Total" />
-                                <field name="diff_total" sum="Total" />
-                            </tree>
-                        </field>
-                    </page>
-                </notebook>
+                <div class="o_sii_rcv alert alert-info d-flex gap-3 align-items-start mb-0" role="status"
+                     attrs="{'invisible': [('line_ids', '!=', [])]}">
+                    <i class="fa fa-cloud-download fa-2x mt-1" title="Importar" />
+                    <div>
+                        <div class="fw-semibold">¿Qué hace esta importación?</div>
+                        <div>
+                            Se consultará el Registro de Compras del SII con el certificado digital de la compañía;
+                            los documentos que no existan se crearán en borrador para que los revises y publiques.
+                        </div>
+                        <div class="small text-muted mt-1">
+                            Los documentos que ya existen no se duplican. Las notas de crédito quedan enlazadas a la
+                            factura original cuando esta existe en Odoo.
+                        </div>
+                    </div>
+                </div>
+                <field name="import_html" widget="html" readonly="1" nolabel="1"
+                       attrs="{'invisible': [('line_ids', '=', [])]}" />
+                <field name="line_ids" nolabel="1" attrs="{'invisible': [('line_ids', '=', [])]}">
+                    <tree create="false" delete="false" edit="false">
+                        <field name="currency_id" invisible="1" />
+                        <field name="move_id" invisible="1" />
+                        <field name="doc_type_label" />
+                        <field name="folio" invisible="1" />
+                        <field name="folio_label" class="text-end" />
+                        <field name="partner_name" />
+                        <field name="partner_rut" optional="hide" />
+                        <field name="date" />
+                        <field name="amount_total" widget="monetary" options="{'currency_field': 'currency_id'}" />
+                        <field name="state" widget="badge" decoration-success="state == 'created'"
+                               decoration-info="state == 'existing'" decoration-warning="state == 'updated'"
+                               decoration-danger="state == 'error'" />
+                        <field name="message" optional="show" />
+                        <button name="action_open_move" type="object" icon="fa-external-link" title="Abrir documento"
+                                attrs="{'invisible': [('move_id', '=', False)]}" />
+                    </tree>
+                </field>
                 <footer>
                     <button name="action_import" string="Importar desde el SII" type="object" class="btn-primary"
-                            attrs="{'invisible': [('mode', '!=', 'import')]}" />
-                    <button name="action_summary" string="Consultar resumen" type="object" class="btn-primary"
-                            attrs="{'invisible': [('mode', '!=', 'summary')]}" />
+                            data-hotkey="q" />
+                    <button name="action_open_created_moves" string="Ver documentos creados" type="object"
+                            class="btn-secondary" attrs="{'invisible': [('created_count', '=', 0)]}" />
                     <button name="action_summary" string="Ver resumen RCV vs Libro" type="object"
-                            class="btn-secondary" attrs="{'invisible': [('mode', '!=', 'import')]}" />
-                    <button string="Cerrar" class="btn-secondary" special="cancel" />
+                            class="btn-secondary" />
+                    <button string="Cerrar" class="btn-secondary" special="cancel" data-hotkey="z" />
+                </footer>
+            </form>
+        </field>
+    </record>
+
+    <!-- Summary: SII purchase register vs purchase book, per document type. -->
+    <record id="view_sii_rcv_purchase_summary_form" model="ir.ui.view">
+        <field name="name">sii.rcv.purchase.wizard.summary.form</field>
+        <field name="model">sii.rcv.purchase.wizard</field>
+        <field name="priority">20</field>
+        <field name="arch" type="xml">
+            <form string="Resumen RCV vs Libro de Compras" class="o_sii_rcv_form">
+                <field name="mode" invisible="1" />
+                <field name="company_id" invisible="1" />
+                <field name="draft_count" invisible="1" />
+                <div class="o_sii_rcv_period d-flex flex-wrap align-items-end gap-3 mb-3">
+                    <div class="o_sii_rcv_period_journal">
+                        <label for="journal_id" class="form-label fw-semibold" />
+                        <field name="journal_id" options="{'no_create': True, 'no_open': True}" />
+                    </div>
+                    <div class="o_sii_rcv_period_month">
+                        <label for="month" class="form-label fw-semibold" />
+                        <field name="month" />
+                    </div>
+                    <div class="o_sii_rcv_period_year">
+                        <label for="year" class="form-label fw-semibold" />
+                        <field name="year" />
+                    </div>
+                </div>
+                <div class="o_sii_rcv alert alert-info d-flex gap-3 align-items-start mb-0" role="status"
+                     attrs="{'invisible': [('summary_html', '!=', False)]}">
+                    <i class="fa fa-balance-scale fa-2x mt-1" title="Resumen" />
+                    <div>
+                        <div class="fw-semibold">Compara el SII con tu libro de compras</div>
+                        <div>
+                            Elige el período y presiona «Consultar resumen». Verás, por tipo de documento, cuántos
+                            documentos y qué montos informa el SII frente a los registrados en el libro de compras.
+                        </div>
+                    </div>
+                </div>
+                <field name="summary_html" widget="html" readonly="1" nolabel="1"
+                       attrs="{'invisible': [('summary_html', '=', False)]}" />
+                <div class="mt-2" attrs="{'invisible': [('draft_count', '=', 0)]}">
+                    <button name="action_open_drafts" string="Ver borradores del período" type="object"
+                            class="btn btn-link px-0" icon="fa-file-text-o" />
+                </div>
+                <footer>
+                    <button name="action_summary" string="Consultar resumen" type="object" class="btn-primary"
+                            data-hotkey="q" />
+                    <button string="Cerrar" class="btn-secondary" special="cancel" data-hotkey="z" />
                 </footer>
             </form>
         </field>

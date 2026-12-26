@@ -11,12 +11,14 @@ from odoo.tests import tagged
 
 from odoo.addons.account.tests.common import AccountTestInvoicingCommon
 from odoo.addons.l10n_cl_fe.models.sii_rcv_client import SiiRcvClient
+from odoo.addons.l10n_cl_fe.wizard.sii_rcv_purchase import format_clp
 
+# The SII lists credit notes before the invoices they reference: the import must reorder them.
 SUMMARY = [
-    {"rsmnTipoDocInteger": 33, "rsmnTotDoc": 2, "rsmnMntExe": 5000, "rsmnMntNeto": 300000, "rsmnMntIVA": 57000,
-     "rsmnMntIVANoRec": 0, "rsmnIVAUsoComun": 0, "rsmnMntTotal": 363500},
     {"rsmnTipoDocInteger": 61, "rsmnTotDoc": 1, "rsmnMntExe": 0, "rsmnMntNeto": 10000, "rsmnMntIVA": 1900,
      "rsmnMntIVANoRec": 0, "rsmnIVAUsoComun": 0, "rsmnMntTotal": 11900},
+    {"rsmnTipoDocInteger": 33, "rsmnTotDoc": 2, "rsmnMntExe": 5000, "rsmnMntNeto": 300000, "rsmnMntIVA": 57000,
+     "rsmnMntIVANoRec": 0, "rsmnIVAUsoComun": 0, "rsmnMntTotal": 363500},
     {"rsmnTipoDocInteger": 34, "rsmnTotDoc": 1, "rsmnMntExe": 20000, "rsmnMntNeto": 0, "rsmnMntIVA": 0,
      "rsmnMntIVANoRec": 0, "rsmnIVAUsoComun": 0, "rsmnMntTotal": 20000},
     {"rsmnTipoDocInteger": 56, "rsmnTotDoc": 0, "rsmnMntExe": 0, "rsmnMntNeto": 0, "rsmnMntIVA": 0,
@@ -24,10 +26,11 @@ SUMMARY = [
 ]
 
 
-def _row(rut, dv, name, folio, fecha, exe, neto, iva, total, no_rec=0):
+def _row(rut, dv, name, folio, fecha, exe, neto, iva, total, no_rec=0, ref_code=0, ref_folio=None):
     return {
         "detRutDoc": rut, "detDvDoc": dv, "detRznSoc": name, "detNroDoc": folio, "detFchDoc": fecha,
         "detMntExe": exe, "detMntNeto": neto, "detMntIVA": iva, "detMntIVANoRec": no_rec, "detMntTotal": total,
+        "detTipoDocRef": ref_code, "detFolioDocRef": ref_folio,
     }
 
 
@@ -37,7 +40,8 @@ DETAIL = {
         # 1.500 of another tax not broken down: the bill gets an extra untaxed line.
         _row(76333444, "9", "Proveedor Dos Ltda", 777, "10/12/2026", 5000, 200000, 38000, 244500),
     ],
-    61: [_row(76111222, "8", "Proveedor Uno SpA", 12, "15/12/2026", 0, 10000, 1900, 11900)],
+    61: [_row(76111222, "8", "Proveedor Uno SpA", 12, "15/12/2026", 0, 10000, 1900, 11900,
+              ref_code=33, ref_folio="66190")],
     34: [_row(96555666, "4", "Proveedor Exento", 55, "20/12/2026", 20000, 0, 0, 20000)],
 }
 
@@ -72,7 +76,7 @@ class TestSiiRcvPurchase(AccountTestInvoicingCommon):
     def _wizard(self):
         return self.env["sii.rcv.purchase.wizard"].with_context(
             default_journal_id=self.journal.id, default_company_id=self.company.id,
-        ).create({"month": "12", "year": 2026})
+        ).create({"month": "12", "year": "2026"})
 
     def _patched_client(self):
         stack = ExitStack()
@@ -158,6 +162,71 @@ class TestSiiRcvPurchase(AccountTestInvoicingCommon):
         self.assertAlmostEqual(lines[34].diff_total, 20000)
         self.assertTrue(wizard.book_source)
 
+    def test_credit_note_gets_reference_to_original_invoice(self):
+        with self._patched_client():
+            wizard = self._wizard()
+            wizard.action_import()
+        invoice, refund = self._move(33, 66190), self._move(61, 12)
+        self.assertEqual(len(refund.referencias), 1)
+        reference = refund.referencias
+        self.assertEqual(reference.origen, "66190")
+        self.assertEqual(reference.sii_referencia_TpoDocRef.sii_code, 33)
+        self.assertFalse(reference.sii_referencia_CodRef)
+        self.assertEqual(reference.fecha_documento, invoice.invoice_date)
+        # The invoice comes later in the SII summary but is imported first.
+        self.assertEqual(refund.reversed_entry_id, invoice)
+        self.assertEqual(refund.state, "draft")
+        self.assertFalse(invoice.referencias)
+        self.assertEqual(wizard.line_ids[0].state, "error")
+
+    def test_reimport_backfills_missing_reference(self):
+        with self._patched_client():
+            self._wizard().action_import()
+            refund = self._move(61, 12)
+            refund.write({"referencias": [(5, 0, 0)], "reversed_entry_id": False})
+            wizard = self._wizard()
+            wizard.action_import()
+        line = wizard.line_ids.filtered(lambda l: l.doc_type_code == 61)
+        self.assertEqual(line.state, "updated")
+        self.assertEqual(wizard.updated_count, 1)
+        self.assertEqual(refund.referencias.origen, "66190")
+        self.assertEqual(refund.reversed_entry_id, self._move(33, 66190))
+        self.assertIn("Referencias agregadas", wizard.import_html)
+
+    def test_credit_note_without_original_uses_own_date(self):
+        detail = {**DETAIL, 33: [], 61: [_row(76111222, "8", "Proveedor Uno SpA", 13, "16/12/2026", 0, 100, 19, 119,
+                                              ref_code=33, ref_folio="999")]}
+        with self._patched_client(), mock.patch.object(
+                SiiRcvClient, "get_purchase_detail", side_effect=lambda period, code: detail.get(int(code), [])):
+            self._wizard().action_import()
+        refund = self._move(61, 13)
+        self.assertEqual(refund.referencias.origen, "999")
+        self.assertEqual(refund.referencias.fecha_documento, date(2026, 12, 16))
+        self.assertFalse(refund.reversed_entry_id)
+
+    def test_summary_html(self):
+        with self._patched_client():
+            wizard = self._wizard()
+            wizard.action_summary()
+        html = str(wizard.summary_html)
+        self.assertIn("Con diferencias", html)
+        self.assertIn("33 · ", html)
+        self.assertIn("$ 363.500", html)
+        self.assertIn("-$ 11.900", html)
+        # Imported bills are drafts: the note tells how many the book does not count yet.
+        self.assertEqual(wizard.draft_count, 0)
+        with self._patched_client():
+            self._wizard().action_import()
+            wizard.action_summary()
+        self.assertEqual(wizard.draft_count, 3)
+        self.assertIn("en borrador", str(wizard.summary_html))
+        self.assertEqual(len(self.env["account.move"].search(wizard.action_open_drafts()["domain"])), 3)
+
+    def test_format_clp(self):
+        self.assertEqual(format_clp(53885168), "$ 53.885.168")
+        self.assertEqual(format_clp(-495749.4), "-$ 495.749")
+        self.assertEqual(format_clp(0), "$ 0")
+
     def test_import_without_valid_signature_fails(self):
         self.firma.active = False
         with self._patched_client(), self.assertRaises(UserError):
@@ -168,7 +237,19 @@ class TestSiiRcvPurchase(AccountTestInvoicingCommon):
         self.assertEqual(action["res_model"], "sii.rcv.purchase.wizard")
         self.assertEqual(action["context"]["default_journal_id"], self.journal.id)
         self.assertEqual(action["context"]["default_company_id"], self.company.id)
-        self.assertEqual(self.journal.action_open_sii_rcv_summary()["context"]["default_mode"], "summary")
+        self.assertEqual(action["context"]["dialog_size"], "extra-large")
+        self.assertEqual(action["views"], [(self.env.ref("l10n_cl_fe.view_sii_rcv_purchase_wizard_form").id, "form")])
+        summary = self.journal.action_open_sii_rcv_summary()
+        self.assertEqual(summary["context"]["default_mode"], "summary")
+        self.assertEqual(summary["context"]["dialog_size"], "extra-large")
+        self.assertEqual(
+            summary["views"], [(self.env.ref("l10n_cl_fe.view_sii_rcv_purchase_summary_form").id, "form")])
+        wizard = self.env["sii.rcv.purchase.wizard"].with_context(summary["context"]).create({})
+        self.assertEqual(wizard.mode, "summary")
+        self.assertEqual(wizard.journal_id, self.journal)
+        # Year is a selection so the form shows "2026", not the grouped integer "2.026".
+        self.assertEqual(wizard._fields["year"].type, "selection")
+        self.assertIn(("2026", "2026"), wizard._fields["year"]._description_selection(self.env))
 
     def test_client_login_detail_and_cleanup(self):
         detail = {"data": [_row(76111222, "8", "Comercial Peñalolén", 1, "01/12/2026", 0, 100, 19, 119)],
