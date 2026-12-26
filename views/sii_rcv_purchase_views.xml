@@ -1,0 +1,103 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<odoo>
+    <record id="view_sii_rcv_purchase_wizard_form" model="ir.ui.view">
+        <field name="name">sii.rcv.purchase.wizard.form</field>
+        <field name="model">sii.rcv.purchase.wizard</field>
+        <field name="arch" type="xml">
+            <form string="Registro de Compras SII">
+                <field name="mode" invisible="1" />
+                <group>
+                    <group>
+                        <field name="company_id" invisible="1" />
+                        <field name="journal_id" options="{'no_create': True}" />
+                    </group>
+                    <group>
+                        <field name="month" />
+                        <field name="year" options="{'format': false}" />
+                    </group>
+                </group>
+                <div class="text-muted" attrs="{'invisible': [('mode', '!=', 'import')]}">
+                    Consulta el Registro de Compras del SII con el certificado digital de la compañía y crea
+                    en borrador las facturas de proveedor que aún no existen en Odoo.
+                </div>
+                <notebook>
+                    <page string="Resultado de la importación" name="import_result"
+                          attrs="{'invisible': [('line_ids', '=', [])]}">
+                        <group>
+                            <group>
+                                <field name="created_count" />
+                                <field name="existing_count" />
+                                <field name="error_count" />
+                            </group>
+                        </group>
+                        <field name="line_ids">
+                            <tree decoration-danger="state == 'error'" decoration-success="state == 'created'"
+                                  decoration-muted="state == 'existing'">
+                                <field name="doc_type_code" />
+                                <field name="folio" />
+                                <field name="partner_rut" />
+                                <field name="partner_name" />
+                                <field name="date" />
+                                <field name="amount_total" />
+                                <field name="state" />
+                                <field name="message" />
+                                <field name="move_id" invisible="1" />
+                                <button name="action_open_move" type="object" icon="fa-external-link"
+                                        title="Abrir factura" attrs="{'invisible': [('move_id', '=', False)]}" />
+                            </tree>
+                        </field>
+                    </page>
+                    <page string="Resumen RCV vs Libro" name="summary"
+                          attrs="{'invisible': [('summary_line_ids', '=', [])]}">
+                        <group>
+                            <field name="book_source" />
+                        </group>
+                        <field name="summary_line_ids">
+                            <tree decoration-danger="diff_count != 0 or diff_total != 0">
+                                <field name="doc_type_code" />
+                                <field name="doc_type_name" />
+                                <field name="rcv_count" sum="Total" />
+                                <field name="rcv_exempt" sum="Total" />
+                                <field name="rcv_net" sum="Total" />
+                                <field name="rcv_tax" sum="Total" />
+                                <field name="rcv_total" sum="Total" />
+                                <field name="book_count" sum="Total" />
+                                <field name="book_untaxed" sum="Total" />
+                                <field name="book_tax" sum="Total" />
+                                <field name="book_total" sum="Total" />
+                                <field name="diff_count" sum="Total" />
+                                <field name="diff_total" sum="Total" />
+                            </tree>
+                        </field>
+                    </page>
+                </notebook>
+                <footer>
+                    <button name="action_import" string="Importar desde el SII" type="object" class="btn-primary"
+                            attrs="{'invisible': [('mode', '!=', 'import')]}" />
+                    <button name="action_summary" string="Consultar resumen" type="object" class="btn-primary"
+                            attrs="{'invisible': [('mode', '!=', 'summary')]}" />
+                    <button name="action_summary" string="Ver resumen RCV vs Libro" type="object"
+                            class="btn-secondary" attrs="{'invisible': [('mode', '!=', 'import')]}" />
+                    <button string="Cerrar" class="btn-secondary" special="cancel" />
+                </footer>
+            </form>
+        </field>
+    </record>
+
+    <record id="account_journal_dashboard_kanban_view_sii_rcv" model="ir.ui.view">
+        <field name="name">account.journal.dashboard.kanban.sii.rcv</field>
+        <field name="model">account.journal</field>
+        <field name="inherit_id" ref="account.account_journal_dashboard_kanban_view" />
+        <field name="arch" type="xml">
+            <xpath expr="//t[@t-name='JournalBodySalePurchase']//a[@name='action_create_new'][hasclass('o_invoice_new')]"
+                   position="after">
+                <t t-if="journal_type == 'purchase'">
+                    <a type="object" name="action_open_sii_rcv_import" class="d-block"
+                       groups="account.group_account_invoice">Registro de Compras SII</a>
+                    <a type="object" name="action_open_sii_rcv_summary" class="d-block"
+                       groups="account.group_account_invoice">Resumen RCV vs Libro</a>
+                </t>
+            </xpath>
+        </field>
+    </record>
+</odoo>

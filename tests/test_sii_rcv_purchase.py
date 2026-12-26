@@ -1,0 +1,213 @@
+import json
+import os
+from contextlib import ExitStack
+from datetime import date
+from unittest import mock
+
+import requests
+
+from odoo.exceptions import UserError
+from odoo.tests import tagged
+
+from odoo.addons.account.tests.common import AccountTestInvoicingCommon
+from odoo.addons.l10n_cl_fe.models.sii_rcv_client import SiiRcvClient
+
+SUMMARY = [
+    {"rsmnTipoDocInteger": 33, "rsmnTotDoc": 2, "rsmnMntExe": 5000, "rsmnMntNeto": 300000, "rsmnMntIVA": 57000,
+     "rsmnMntIVANoRec": 0, "rsmnIVAUsoComun": 0, "rsmnMntTotal": 363500},
+    {"rsmnTipoDocInteger": 61, "rsmnTotDoc": 1, "rsmnMntExe": 0, "rsmnMntNeto": 10000, "rsmnMntIVA": 1900,
+     "rsmnMntIVANoRec": 0, "rsmnIVAUsoComun": 0, "rsmnMntTotal": 11900},
+    {"rsmnTipoDocInteger": 34, "rsmnTotDoc": 1, "rsmnMntExe": 20000, "rsmnMntNeto": 0, "rsmnMntIVA": 0,
+     "rsmnMntIVANoRec": 0, "rsmnIVAUsoComun": 0, "rsmnMntTotal": 20000},
+    {"rsmnTipoDocInteger": 56, "rsmnTotDoc": 0, "rsmnMntExe": 0, "rsmnMntNeto": 0, "rsmnMntIVA": 0,
+     "rsmnMntIVANoRec": 0, "rsmnIVAUsoComun": 0, "rsmnMntTotal": 0},
+]
+
+
+def _row(rut, dv, name, folio, fecha, exe, neto, iva, total, no_rec=0):
+    return {
+        "detRutDoc": rut, "detDvDoc": dv, "detRznSoc": name, "detNroDoc": folio, "detFchDoc": fecha,
+        "detMntExe": exe, "detMntNeto": neto, "detMntIVA": iva, "detMntIVANoRec": no_rec, "detMntTotal": total,
+    }
+
+
+DETAIL = {
+    33: [
+        _row(76111222, "8", "Proveedor Uno SpA", 66190, "05/12/2026", 0, 100000, 19000, 119000),
+        # 1.500 of another tax not broken down: the bill gets an extra untaxed line.
+        _row(76333444, "9", "Proveedor Dos Ltda", 777, "10/12/2026", 5000, 200000, 38000, 244500),
+    ],
+    61: [_row(76111222, "8", "Proveedor Uno SpA", 12, "15/12/2026", 0, 10000, 1900, 11900)],
+    34: [_row(96555666, "4", "Proveedor Exento", 55, "20/12/2026", 20000, 0, 0, 20000)],
+}
+
+
+@tagged("post_install", "-at_install")
+class TestSiiRcvPurchase(AccountTestInvoicingCommon):
+
+    @classmethod
+    def setUpClass(cls, chart_template_ref="l10n_cl_chart_of_account.cl_chart_template_sii"):
+        super().setUpClass(chart_template_ref=chart_template_ref)
+        cls.company = cls.company_data["company"]
+        cls.company.document_number = "77.509.714-0"
+        cls.journal = cls.company_data["default_journal_purchase"]
+        doc_classes = cls.env["sii.document_class"].search([("sii_code", "in", (33, 61))])
+        cls.journal.document_class_ids = [(6, 0, doc_classes.ids)]
+        cls.existing_partner = cls.env["res.partner"].create({
+            "name": "Proveedor Uno SpA",
+            "vat": "CL761112228",
+            "company_type": "company",
+            "company_id": cls.company.id,
+        })
+        with mock.patch.object(type(cls.env["mail.mail"]), "send", lambda self, *a, **k: True):
+            cls.firma = cls.env["sii.firma"].create({
+                "name": "firma_test.p12",
+                "state": "valid",
+                "company_ids": [(6, 0, cls.company.ids)],
+                "cert": "CERTDATA",
+                "priv_key": "KEYDATA",
+                "expire_date": date(2099, 1, 1),
+            })
+
+    def _wizard(self):
+        return self.env["sii.rcv.purchase.wizard"].with_context(
+            default_journal_id=self.journal.id, default_company_id=self.company.id,
+        ).create({"month": "12", "year": 2026})
+
+    def _patched_client(self):
+        stack = ExitStack()
+        stack.enter_context(mock.patch.object(SiiRcvClient, "login", return_value=None))
+        stack.enter_context(mock.patch.object(SiiRcvClient, "get_summary", return_value=SUMMARY))
+        stack.enter_context(mock.patch.object(
+            SiiRcvClient, "get_purchase_detail", side_effect=lambda period, code: DETAIL.get(int(code), [])))
+        return stack
+
+    def _move(self, code, folio):
+        return self.env["account.move"].search([
+            ("company_id", "=", self.company.id),
+            ("document_class_id.sii_code", "=", code),
+            ("sii_document_number", "=", folio),
+        ])
+
+    def test_import_creates_missing_draft_bills(self):
+        wizard = self._wizard()
+        partners_before = self.env["res.partner"].search_count([])
+        with self._patched_client():
+            wizard.action_import()
+        self.assertEqual(len(wizard.line_ids), 4)
+        self.assertEqual(sorted(wizard.line_ids.mapped("state")), ["created", "created", "created", "error"])
+
+        bill = self._move(33, 66190)
+        self.assertEqual(len(bill), 1)
+        self.assertEqual(bill.move_type, "in_invoice")
+        self.assertEqual(bill.state, "draft")
+        self.assertEqual(bill.journal_id, self.journal)
+        self.assertEqual(bill.partner_id, self.existing_partner)
+        self.assertEqual(bill.invoice_date, date(2026, 12, 5))
+        self.assertAlmostEqual(bill.amount_untaxed, 100000)
+        self.assertAlmostEqual(bill.amount_tax, 19000)
+        self.assertAlmostEqual(bill.amount_total, 119000)
+
+        other = self._move(33, 777)
+        self.assertAlmostEqual(other.amount_total, 244500)
+        self.assertEqual(other.partner_id.vat, "CL763334449")
+        self.assertEqual(other.partner_id.document_number, "76.333.444-9")
+        self.assertEqual(other.partner_id.company_id, self.company)
+        self.assertEqual(self.env["res.partner"].search_count([]), partners_before + 1)
+
+        refund = self._move(61, 12)
+        self.assertEqual(refund.move_type, "in_refund")
+        self.assertAlmostEqual(refund.amount_total, 11900)
+
+        error = wizard.line_ids.filtered(lambda l: l.state == "error")
+        self.assertEqual(error.doc_type_code, 34)
+        self.assertFalse(error.move_id)
+        self.assertIn("no admite", error.message)
+        self.assertFalse(self._move(34, 55))
+
+    def test_second_import_creates_nothing(self):
+        with self._patched_client():
+            self._wizard().action_import()
+            moves_before = self.env["account.move"].search_count([("company_id", "=", self.company.id)])
+            wizard = self._wizard()
+            wizard.action_import()
+        self.assertEqual(
+            self.env["account.move"].search_count([("company_id", "=", self.company.id)]), moves_before)
+        self.assertEqual(sorted(wizard.line_ids.mapped("state")), ["error", "existing", "existing", "existing"])
+        self.assertEqual(wizard.line_ids.filtered(lambda l: l.folio == 66190).move_id, self._move(33, 66190))
+
+    def test_summary_compares_rcv_with_book(self):
+        with self._patched_client():
+            self._wizard().action_import()
+            # Book counts only posted documents: post the imported bills directly in the database.
+            moves = self._move(33, 66190) | self._move(33, 777) | self._move(61, 12)
+            self.env.flush_all()
+            self.env.cr.execute("UPDATE account_move SET state = 'posted' WHERE id IN %s", [tuple(moves.ids)])
+            self.env.invalidate_all()
+            wizard = self._wizard()
+            wizard.action_summary()
+        lines = {l.doc_type_code: l for l in wizard.summary_line_ids}
+        self.assertEqual(set(lines), {33, 61, 34})
+        self.assertEqual((lines[33].rcv_count, lines[33].book_count, lines[33].diff_count), (2, 2, 0))
+        self.assertAlmostEqual(lines[33].rcv_total, 363500)
+        self.assertAlmostEqual(lines[33].book_total, 363500)
+        self.assertAlmostEqual(lines[33].diff_total, 0)
+        self.assertAlmostEqual(lines[61].book_total, -11900)
+        self.assertAlmostEqual(lines[61].diff_total, 0)
+        self.assertEqual((lines[34].rcv_count, lines[34].book_count, lines[34].diff_count), (1, 0, 1))
+        self.assertAlmostEqual(lines[34].diff_total, 20000)
+        self.assertTrue(wizard.book_source)
+
+    def test_import_without_valid_signature_fails(self):
+        self.firma.active = False
+        with self._patched_client(), self.assertRaises(UserError):
+            self._wizard().action_import()
+
+    def test_journal_buttons_open_wizard(self):
+        action = self.journal.action_open_sii_rcv_import()
+        self.assertEqual(action["res_model"], "sii.rcv.purchase.wizard")
+        self.assertEqual(action["context"]["default_journal_id"], self.journal.id)
+        self.assertEqual(action["context"]["default_company_id"], self.company.id)
+        self.assertEqual(self.journal.action_open_sii_rcv_summary()["context"]["default_mode"], "summary")
+
+    def test_client_login_detail_and_cleanup(self):
+        detail = {"data": [_row(76111222, "8", "Comercial Peñalolén", 1, "01/12/2026", 0, 100, 19, 119)],
+                  "respEstado": {"codRespuesta": 0}}
+        calls = []
+
+        def fake_post(session, url, **kwargs):
+            calls.append((url, kwargs))
+            if "CAutInicio" in url:
+                session.cookies.set("TOKEN", "TKN123")
+                return mock.Mock(status_code=200, content=b"ok")
+            # SII answers latin-1 bytes: the client must fall back from utf-8.
+            return mock.Mock(status_code=200, content=json.dumps(detail, ensure_ascii=False).encode("latin-1"))
+
+        with mock.patch.object(requests.Session, "post", autospec=True, side_effect=fake_post):
+            with SiiRcvClient(self.firma, self.company) as client:
+                tmp_dir = client.tmp_dir
+                self.assertTrue(os.path.isdir(tmp_dir))
+                rows = client.get_purchase_detail("202612", 33)
+        self.assertFalse(os.path.exists(tmp_dir))
+        self.assertEqual(rows[0]["detRznSoc"], "Comercial Peñalolén")
+        self.assertIn("cert", calls[0][1])
+        payload = json.loads(calls[1][1]["data"])
+        self.assertEqual(payload["metaData"]["conversationId"], "TKN123")
+        self.assertEqual(payload["data"]["rutEmisor"], "77509714")
+        self.assertEqual(payload["data"]["dvEmisor"], "0")
+        self.assertEqual(payload["data"]["ptributario"], "202612")
+        self.assertEqual(payload["data"]["codTipoDoc"], 33)
+
+    def test_client_without_token_raises_and_cleans(self):
+        holder = {}
+
+        def fake_post(session, url, **kwargs):
+            holder["cert"] = kwargs.get("cert")
+            return mock.Mock(status_code=200, content=b"login page")
+
+        with mock.patch.object(requests.Session, "post", autospec=True, side_effect=fake_post):
+            with self.assertRaises(UserError):
+                with SiiRcvClient(self.firma, self.company):
+                    pass
+        self.assertFalse(os.path.exists(holder["cert"][0]))
+        self.assertFalse(os.path.exists(holder["cert"][1]))

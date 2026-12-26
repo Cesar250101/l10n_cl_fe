@@ -1,7 +1,7 @@
 {
     "name": """Facturación Electrónica para Chile\
     """,
-    "version": "0.40.10",
+    "version": "0.40.11",
     "category": "Localization/Chile",
     "sequence": 12,
     "author": "Daniel Santibáñez Polanco, Cooperativa OdooCoop",
@@ -77,6 +77,7 @@ Facturación Electrónica para Chile. Mayor información en https://globalrespon
         "views/currency_view.xml",
         #"views/honorarios.xml",
         "views/journal_view.xml",
+        "views/sii_rcv_purchase_views.xml",
         "views/report_invoice.xml",
         "views/sii_concept_type_view.xml",
         "views/sii_document_class_view.xml",

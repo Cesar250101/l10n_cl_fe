@@ -6,3 +6,4 @@ from . import test_sii_text
 from . import test_dte_sanitize_integration
 from . import test_dte_detalle
 from . import test_folio_name_duplicado
+from . import test_sii_rcv_purchase

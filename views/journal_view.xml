@@ -66,6 +66,22 @@
                                     'default_documentos': journal_document_class_ids}"
                             class="btn-primary"
                         />
+                        <button
+                            name="action_open_sii_rcv_import"
+                            string="Registro de Compras SII"
+                            type="object"
+                            class="btn-secondary"
+                            attrs="{'invisible': [('type', '!=', 'purchase')]}"
+                            groups="account.group_account_invoice"
+                        />
+                        <button
+                            name="action_open_sii_rcv_summary"
+                            string="Resumen RCV vs Libro"
+                            type="object"
+                            class="btn-secondary"
+                            attrs="{'invisible': [('type', '!=', 'purchase')]}"
+                            groups="account.group_account_invoice"
+                        />
                         <group>
                             <field name="company_activity_ids" invisible="1" />
                             <field

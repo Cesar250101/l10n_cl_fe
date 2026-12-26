@@ -1,6 +1,6 @@
 import logging
 
-from odoo import api, fields, models
+from odoo import _, api, fields, models
 from odoo.exceptions import UserError
 
 _logger = logging.getLogger(__name__)
@@ -74,3 +74,24 @@ class AccountJournal(models.Model):
                 name = "{} ({})".format(name, journal.sucursal_id.name)
             res.append((journal.id, name))
         return res
+
+    def _open_sii_rcv_wizard(self, mode):
+        self.ensure_one()
+        return {
+            "type": "ir.actions.act_window",
+            "name": _("Registro de Compras SII") if mode == "import" else _("Resumen RCV vs Libro"),
+            "res_model": "sii.rcv.purchase.wizard",
+            "view_mode": "form",
+            "target": "new",
+            "context": {
+                "default_journal_id": self.id,
+                "default_company_id": self.company_id.id,
+                "default_mode": mode,
+            },
+        }
+
+    def action_open_sii_rcv_import(self):
+        return self._open_sii_rcv_wizard("import")
+
+    def action_open_sii_rcv_summary(self):
+        return self._open_sii_rcv_wizard("summary")
