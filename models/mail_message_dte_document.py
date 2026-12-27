@@ -692,6 +692,7 @@ class ProcessMailsDocument(models.Model):
             "res_id": wizard.id,
             "view_mode": "form",
             "target": "new",
+            "context": {"dialog_size": "extra-large"},
         }
 
     def reject_document(self):
