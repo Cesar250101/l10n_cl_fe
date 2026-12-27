@@ -951,11 +951,10 @@ class UploadXMLWizard(models.TransientModel):
             return
         if to_post:
             inv.button_draft()
-        total_line = inv.line_ids.filtered(lambda a: a.name=='')
-        diff_amount_currency = diff_balance = 0
+        diff_amount_currency = 0
         for line in inv.line_ids.filtered('tax_line_id'):
             if Totales.find("TasaIVA") is not None and line.tax_line_id.amount == float(Totales.find("TasaIVA").text):
-                diff_amount_currency = diff_balance = float(Totales.find("IVA").text) - (line.balance if line.balance >0 else -line.balance)
+                diff_amount_currency = float(Totales.find("IVA").text) - (line.balance if line.balance > 0 else -line.balance)
                 rounding_line_vals = {
                     'price_unit': diff_amount_currency,
                     'quantity': 1.0,
@@ -969,12 +968,12 @@ class UploadXMLWizard(models.TransientModel):
                     'name': _('%s (rounding)', line.name),
                     'account_id': line.account_id.id,
                 }
-                rounding_line = self.env['account.move.line'].with_context(check_move_validity=False).create(rounding_line_vals)
+                self.env['account.move.line'].with_context(check_move_validity=False).create(rounding_line_vals)
         if to_post:
             inv.with_context(restore_mode=True)._post()
         if inv.amount_total == monto_xml:
             return
-        raise UserError("No se pudo cuadrar %s-%s, %s != %s" %(
+        raise UserError("No se pudo cuadrar %s-%s, %s != %s" % (
             inv.document_class_id.name,
             inv.sii_document_number,
             inv.amount_total,

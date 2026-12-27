@@ -5,7 +5,7 @@ from odoo.exceptions import UserError
 
 _logger = logging.getLogger(__name__)
 
-OUTCOMES = [
+OUTCOMES = (
     ("create", "Crear"),
     ("link_only", "Solo vincular"),
     ("replace", "Reemplazar"),
@@ -13,7 +13,7 @@ OUTCOMES = [
     ("blocked_totals", "No se puede reemplazar (totales distintos)"),
     ("blocked_multiple", "No se puede reemplazar (varias facturas)"),
     ("skip", "Omitir"),
-]
+)
 NOT_ACCEPTABLE = ("blocked_totals", "blocked_multiple", "skip")
 EXISTING_BILL = ("replace", "replace_paid", "link_only")
 
@@ -124,7 +124,7 @@ class DteAcceptWizardLine(models.TransientModel):
     currency_id = fields.Many2one(related="bill_id.currency_id")
     bill_amount_total = fields.Monetary(related="bill_id.amount_total", string="Total factura")
     bill_line_count = fields.Integer(compute="_compute_bill_line_count", string="N° líneas")
-    outcome = fields.Selection(OUTCOMES, string="Acción", required=True)
+    outcome = fields.Selection(list(OUTCOMES), string="Acción", required=True)
     reason = fields.Char(string="Motivo")
     book_warning = fields.Char(string="Libro de Compras")
     po_warning = fields.Char(string="Órdenes de compra")

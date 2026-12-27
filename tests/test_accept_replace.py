@@ -54,8 +54,7 @@ class TestAcceptReplace(FolioCommon):
         cls._start_class_patch(mock.patch.object(requests.sessions.Session, "request", _no_network))
         document_model = type(cls.env["mail.message.dte.document"])
         cls._start_class_patch(mock.patch.object(document_model, "get_dte_claim", lambda self: None))
-        cls._start_class_patch(mock.patch.object(
-            type(cls.env["sii.dte.validar.wizard"]), "confirm", lambda self: None))
+        cls._start_class_patch(mock.patch.object(type(cls.env["sii.dte.validar.wizard"]), "confirm", lambda self: None))
         try:
             from facturacion_electronica import facturacion_electronica as fe
 
@@ -69,19 +68,24 @@ class TestAcceptReplace(FolioCommon):
         cls.doc_class = cls.env["sii.document_class"].search([("sii_code", "=", 33)], limit=1)
         cls.purchase_journal = cls.company_data["default_journal_purchase"]
         cls.purchase_journal.document_class_ids = [(6, 0, cls.doc_class.ids)]
-        cls.iva = cls.env["account.tax"].search([
-            ("company_id", "=", cls.company.id),
-            ("type_tax_use", "=", "purchase"),
-            ("amount_type", "=", "percent"),
-            ("amount", "=", 19),
-        ], limit=1)
-        cls.supplier = cls.env["res.partner"].create({
-            "name": SUPPLIER_NAME,
-            "vat": "CL765432103",
-            "document_number": "76.543.210-3",
-            "company_type": "company",
-            "company_id": cls.company.id,
-        })
+        cls.iva = cls.env["account.tax"].search(
+            [
+                ("company_id", "=", cls.company.id),
+                ("type_tax_use", "=", "purchase"),
+                ("amount_type", "=", "percent"),
+                ("amount", "=", 19),
+            ],
+            limit=1,
+        )
+        cls.supplier = cls.env["res.partner"].create(
+            {
+                "name": SUPPLIER_NAME,
+                "vat": "CL765432103",
+                "document_number": "76.543.210-3",
+                "company_type": "company",
+                "company_id": cls.company.id,
+            }
+        )
         cls.product_1 = cls.env["product.product"].create({"name": "Producto XML Uno", "type": "consu"})
         cls.product_2 = cls.env["product.product"].create({"name": "Producto XML Dos", "type": "consu"})
         cls.dte = cls.env["mail.message.dte"].create({"name": "envio_prueba.xml", "company_id": cls.company.id})
@@ -96,27 +100,44 @@ class TestAcceptReplace(FolioCommon):
     def _make_rcv_bill(self, folio, total=11900, company=None, partner=None):
         """Bill shaped like the RCV import (wizard/sii_rcv_purchase.py): lines without product."""
         company = company or self.company
-        journal = self.purchase_journal if company == self.company else self.env["account.journal"].search(
-            [("company_id", "=", company.id), ("type", "=", "purchase")], limit=1)
+        journal = (
+            self.purchase_journal
+            if company == self.company
+            else self.env["account.journal"].search(
+                [("company_id", "=", company.id), ("type", "=", "purchase")], limit=1
+            )
+        )
         net = round(total / 1.19)
         label = "Registro de Compras SII 33 N° %s" % folio
-        return self.env["account.move"].with_company(company).create({
-            "move_type": "in_invoice",
-            "journal_id": journal.id,
-            "company_id": company.id,
-            "partner_id": (partner or self.supplier).id,
-            "invoice_date": date(2026, 12, 5),
-            "date": date(2026, 12, 5),
-            "document_class_id": self.doc_class.id,
-            "sii_document_number": folio,
-            "invoice_line_ids": [(0, 0, {
-                "name": label,
-                "quantity": 1,
-                "price_unit": net,
-                "account_id": journal.default_account_id.id,
-                "tax_ids": [(6, 0, self.iva.ids if company == self.company else [])],
-            })],
-        })
+        return (
+            self.env["account.move"]
+            .with_company(company)
+            .create(
+                {
+                    "move_type": "in_invoice",
+                    "journal_id": journal.id,
+                    "company_id": company.id,
+                    "partner_id": (partner or self.supplier).id,
+                    "invoice_date": date(2026, 12, 5),
+                    "date": date(2026, 12, 5),
+                    "document_class_id": self.doc_class.id,
+                    "sii_document_number": folio,
+                    "invoice_line_ids": [
+                        (
+                            0,
+                            0,
+                            {
+                                "name": label,
+                                "quantity": 1,
+                                "price_unit": net,
+                                "account_id": journal.default_account_id.id,
+                                "tax_ids": [(6, 0, self.iva.ids if company == self.company else [])],
+                            },
+                        )
+                    ],
+                }
+            )
+        )
 
     def _make_received_document(self, folio, lines=None, purchase_lines=None, supplier_rut=SUPPLIER_RUT):
         """Received document with an inline DTE XML: two product lines, net 10000, total 11900."""
@@ -132,36 +153,63 @@ class TestAcceptReplace(FolioCommon):
             for i, (product, qty, price, amount) in enumerate(lines, start=1)
         )
         xml = DTE_TEMPLATE.format(
-            folio=folio, supplier_rut=supplier_rut, supplier_name=SUPPLIER_NAME, company_rut=COMPANY_RUT,
-            net=net, iva=iva, total=net + iva, details=details,
+            folio=folio,
+            supplier_rut=supplier_rut,
+            supplier_name=SUPPLIER_NAME,
+            company_rut=COMPANY_RUT,
+            net=net,
+            iva=iva,
+            total=net + iva,
+            details=details,
         )
-        return self.env["mail.message.dte.document"].with_context(no_map_po_lines=True).create({
-            "dte_id": self.dte.id,
-            "company_id": self.company.id,
-            "document_class_id": self.doc_class.id,
-            "number": str(folio),
-            "new_partner": "%s %s" % (supplier_rut, SUPPLIER_NAME),
-            "partner_id": self.supplier.id,
-            "date": date(2026, 12, 5),
-            "amount": net + iva,
-            "xml": xml,
-            "invoice_line_ids": [(0, 0, {
-                "sequence": i,
-                "name": product.name,
-                "product_id": product.id,
-                "quantity": qty,
-                "price_unit": price,
-                "price_subtotal": amount,
-                "purchase_line_id": purchase_line.id if purchase_line else False,
-            }) for i, ((product, qty, price, amount), purchase_line) in enumerate(zip(lines, purchase_lines), start=1)],
-        })
+        return (
+            self.env["mail.message.dte.document"]
+            .with_context(no_map_po_lines=True)
+            .create(
+                {
+                    "dte_id": self.dte.id,
+                    "company_id": self.company.id,
+                    "document_class_id": self.doc_class.id,
+                    "number": str(folio),
+                    "new_partner": "%s %s" % (supplier_rut, SUPPLIER_NAME),
+                    "partner_id": self.supplier.id,
+                    "date": date(2026, 12, 5),
+                    "amount": net + iva,
+                    "xml": xml,
+                    "invoice_line_ids": [
+                        (
+                            0,
+                            0,
+                            {
+                                "sequence": i,
+                                "name": product.name,
+                                "product_id": product.id,
+                                "quantity": qty,
+                                "price_unit": price,
+                                "price_subtotal": amount,
+                                "purchase_line_id": purchase_line.id if purchase_line else False,
+                            },
+                        )
+                        for i, ((product, qty, price, amount), purchase_line) in enumerate(
+                            zip(lines, purchase_lines, strict=True), start=1
+                        )
+                    ],
+                }
+            )
+        )
 
     def _make_purchase_line(self, product):
-        order = self.env["purchase.order"].with_company(self.company).create({
-            "partner_id": self.supplier.id,
-            "company_id": self.company.id,
-            "order_line": [(0, 0, {"product_id": product.id, "product_qty": 1, "price_unit": 1000})],
-        })
+        order = (
+            self.env["purchase.order"]
+            .with_company(self.company)
+            .create(
+                {
+                    "partner_id": self.supplier.id,
+                    "company_id": self.company.id,
+                    "order_line": [(0, 0, {"product_id": product.id, "product_qty": 1, "price_unit": 1000})],
+                }
+            )
+        )
         return order.order_line
 
     def _product_lines(self, bill):
@@ -176,12 +224,14 @@ class TestAcceptReplace(FolioCommon):
 
     def test_find_existing_bill_matches_zero_padded_rut(self):
         # A 7-digit RUT is stored zero padded on the partner ("CL098765433") but comes unpadded in the XML.
-        padded = self.env["res.partner"].create({
-            "name": "Proveedor Siete Digitos",
-            "vat": "CL098765433",
-            "company_type": "company",
-            "company_id": self.company.id,
-        })
+        padded = self.env["res.partner"].create(
+            {
+                "name": "Proveedor Siete Digitos",
+                "vat": "CL098765433",
+                "company_type": "company",
+                "company_id": self.company.id,
+            }
+        )
         bill = self._make_rcv_bill(5002, partner=padded)
         document = self._make_received_document(5002, supplier_rut="9876543-3")
         self.assertEqual(document._find_existing_bill(), bill)
@@ -192,11 +242,13 @@ class TestAcceptReplace(FolioCommon):
         self._make_rcv_bill(5003, company=other_company, partner=other_partner)
         cancelled = self._make_rcv_bill(5003)
         cancelled.button_cancel()
-        sale = self.env["account.move"].create({
-            "move_type": "out_invoice",
-            "partner_id": self.supplier.id,
-            "invoice_line_ids": [(0, 0, {"name": "Venta", "quantity": 1, "price_unit": 100})],
-        })
+        sale = self.env["account.move"].create(
+            {
+                "move_type": "out_invoice",
+                "partner_id": self.supplier.id,
+                "invoice_line_ids": [(0, 0, {"name": "Venta", "quantity": 1, "price_unit": 100})],
+            }
+        )
         self.env.flush_all()
         self.env.cr.execute(
             "UPDATE account_move SET sii_document_number = %s, document_class_id = %s WHERE id = %s",
@@ -233,7 +285,8 @@ class TestAcceptReplace(FolioCommon):
     def _pay(self, bill, amount=None):
         bill.action_post()
         self.env["account.payment.register"].with_context(
-            active_model="account.move", active_ids=bill.ids,
+            active_model="account.move",
+            active_ids=bill.ids,
         ).create({"amount": amount or bill.amount_total})._create_payments()
 
     def test_classify_replace_paid_when_totals_equal(self):
@@ -272,13 +325,15 @@ class TestAcceptReplace(FolioCommon):
 
     def test_book_warning_for_submitted_purchase_book(self):
         bill = self._make_rcv_bill(5108)
-        self.env["account.move.book"].create({
-            "name": "Libro prueba",
-            "company_id": self.company.id,
-            "periodo_tributario": "2026-12",
-            "tipo_operacion": "COMPRA",
-            "move_ids": [(6, 0, bill.ids)],
-        }).write({"state": "Enviado"})
+        self.env["account.move.book"].create(
+            {
+                "name": "Libro prueba",
+                "company_id": self.company.id,
+                "periodo_tributario": "2026-12",
+                "tipo_operacion": "COMPRA",
+                "move_ids": [(6, 0, bill.ids)],
+            }
+        ).write({"state": "Enviado"})
         document = self._make_received_document(5108)
         warnings = document._bill_warnings(bill)
         self.assertIn("2026-12", warnings["book_warning"])
@@ -286,13 +341,15 @@ class TestAcceptReplace(FolioCommon):
 
     def test_book_warning_ignores_draft_book(self):
         bill = self._make_rcv_bill(5109)
-        self.env["account.move.book"].create({
-            "name": "Libro borrador",
-            "company_id": self.company.id,
-            "periodo_tributario": "2026-12",
-            "tipo_operacion": "COMPRA",
-            "move_ids": [(6, 0, bill.ids)],
-        })
+        self.env["account.move.book"].create(
+            {
+                "name": "Libro borrador",
+                "company_id": self.company.id,
+                "periodo_tributario": "2026-12",
+                "tipo_operacion": "COMPRA",
+                "move_ids": [(6, 0, bill.ids)],
+            }
+        )
         document = self._make_received_document(5109)
         self.assertFalse(document._bill_warnings(bill)["book_warning"])
 
@@ -352,8 +409,7 @@ class TestAcceptReplace(FolioCommon):
         self.assertEqual(wizard.line_ids.mapped("document_id"), documents)
         self.assertEqual(wizard.post_choice, "draft")
         self.assertTrue(wizard.has_replacements)
-        self.assertEqual(
-            sorted(wizard.line_ids.mapped("outcome")), ["create", "replace"])
+        self.assertEqual(sorted(wizard.line_ids.mapped("outcome")), ["create", "replace"])
 
     def test_wizard_confirm_replace_links_and_accepts(self):
         bill = self._make_rcv_bill(5303)
@@ -416,8 +472,7 @@ class TestAcceptReplace(FolioCommon):
 
     def test_masive_accept_opens_the_dialog(self):
         documents = self._make_received_document(5311)
-        action = self.env["sii.dte.masive.accept.wizard"].with_context(
-            active_ids=documents.ids).create({}).confirm()
+        action = self.env["sii.dte.masive.accept.wizard"].with_context(active_ids=documents.ids).create({}).confirm()
         self.assertEqual(action["res_model"], "mail.message.dte.accept.wizard")
 
     # ------------------------------------------------------------------ T021 post choice (US2)
@@ -518,3 +573,58 @@ class TestAcceptReplace(FolioCommon):
             wizard.action_confirm()
         self.assertEqual((bill.state, bill.payment_state, self._product_lines(bill).ids), before)
         self.assertEqual(document.state, "draft")
+
+    # ------------------------------------------------------------------ T029 scheduled acceptance (FR-010)
+
+    def test_cron_uses_the_non_interactive_path(self):
+        document_model = type(self.env["mail.message.dte.document"])
+        with mock.patch.object(
+            document_model, "_accept_without_dialog", autospec=True
+        ) as without_dialog, mock.patch.object(document_model, "accept_document", autospec=True) as accept:
+            self.env["mail.message.dte.document"].auto_accept_documents(limit=1)
+        self.assertTrue(without_dialog.called)
+        self.assertFalse(accept.called)
+
+    def test_scheduled_acceptance_replaces_unpaid_rcv_bill_in_draft(self):
+        bill = self._make_rcv_bill(5701)
+        document = self._make_received_document(5701)
+        document._accept_without_dialog()
+        self.assertEqual(document.move_id, bill)
+        self.assertEqual(document.state, "accepted")
+        self.assertEqual(bill.state, "draft")
+        self.assertEqual(self._product_lines(bill).mapped("product_id"), self.product_1 | self.product_2)
+        self.assertTrue(bill.message_ids.filtered(lambda m: "automática" in (m.body or "")))
+
+    @mute_logger("odoo.addons.l10n_cl_fe.wizard.upload_xml")
+    def test_scheduled_acceptance_links_paid_bill_unchanged(self):
+        bill = self._make_rcv_bill(5702)
+        self._pay(bill)
+        before = (bill.state, bill.payment_state, self._product_lines(bill).ids, bill.amount_total)
+        document = self._make_received_document(5702)
+        document._accept_without_dialog()
+        self.assertEqual(document.move_id, bill)
+        self.assertEqual(document.state, "accepted")
+        self.assertEqual((bill.state, bill.payment_state, self._product_lines(bill).ids, bill.amount_total), before)
+
+    @mute_logger("odoo.addons.l10n_cl_fe.models.mail_message_dte_document")
+    def test_scheduled_acceptance_continues_after_a_failure(self):
+        failing_bill = self._make_rcv_bill(5703)
+        failing = self._make_received_document(5703)
+        other_bill = self._make_rcv_bill(5704)
+        other = self._make_received_document(5704)
+        document_model = type(self.env["mail.message.dte.document"])
+        original = document_model._replace_bill_from_xml
+
+        def replace(self_, bill, post_choice="draft", origin="manual"):
+            if bill == failing_bill:
+                raise UserError("fallo forzado")
+            return original(self_, bill, post_choice, origin)
+
+        with mock.patch.object(document_model, "_replace_bill_from_xml", replace):
+            (failing | other)._accept_without_dialog()
+        self.assertEqual(failing.state, "draft")
+        self.assertFalse(failing.move_id)
+        self.assertTrue(failing.message_ids.filtered(lambda m: "fallo forzado" in (m.body or "")))
+        self.assertFalse(self._product_lines(failing_bill).mapped("product_id"))
+        self.assertEqual(other.move_id, other_bill)
+        self.assertEqual(other.state, "accepted")

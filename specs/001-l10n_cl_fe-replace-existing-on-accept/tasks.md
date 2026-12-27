@@ -128,21 +128,21 @@
 
 **Purpose**: The cron replaces only unpaid RCV bills, leaves them in draft, and keeps going after errors.
 
-- [ ] T029 Write RED tests in `tests/test_accept_replace.py` for `auto_accept_documents()` (quickstart #12):
+- [X] T029 Write RED tests in `tests/test_accept_replace.py` for `auto_accept_documents()` (quickstart #12):
   - An old draft document whose bill is an unpaid RCV bill → replaced, left in draft, with a chatter note saying `automatic`.
   - A paid RCV bill → linked and accepted, unchanged.
   - A document whose replacement raises → the other documents are still processed, and the error is posted on the failing document's chatter.
-- [ ] T030 Implement `_accept_without_dialog()` in `models/mail_message_dte_document.py` and call it from `auto_accept_documents()` instead of `accept_document()`. Use outcome `replace` → `_replace_bill_from_xml(bill, 'draft', 'automatic')` plus the claim step; every other outcome follows today's `accept_document()` path. Each document runs in its own savepoint (research D8)
+- [X] T030 Implement `_accept_without_dialog()` in `models/mail_message_dte_document.py` and call it from `auto_accept_documents()` instead of `accept_document()`. Use outcome `replace` → `_replace_bill_from_xml(bill, 'draft', 'automatic')` plus the claim step; every other outcome follows today's `accept_document()` path. Each document runs in its own savepoint (research D8) — RED `0 failed, 4 error(s) of 36 tests` → GREEN `0 failed, 0 error(s) of 36 tests` (2026-12-27, `clicksale`).
 
 ---
 
 ## Phase 7: Polish & Cross-Cutting Concerns
 
-- [ ] T031 [P] Run `black --line-length 120`, `isort` and `flake8` on the touched Python files: `models/mail_message_dte_document.py`, `wizard/dte_accept_wizard.py`, `wizard/upload_xml.py`, `wizard/masive_dte_accept.py`, `tests/test_accept_replace.py`
-- [ ] T032 Run the full test command on the isolated test database and confirm that no test data remains afterwards (no commit leak)
-- [ ] T033 Do the manual UI check from quickstart.md on the test database (dialog text matches contracts/accept-dialog.md)
-- [ ] T034 [P] Document the acceptance and replacement flow in `CLAUDE.md`, in a new section next to "Folio, secuencia y `name`": detection rule, outcomes, no-commit path, cron behaviour
-- [ ] T035 Measure on the test database: open the dialog with 80 selected documents (target < 2 s), and time one replacement from Accept to the result list (target < 30 s, SC-005); record both values in this file
+- [X] T031 [P] Run `black --line-length 120`, `isort` and `flake8` on the touched Python files: `models/mail_message_dte_document.py`, `wizard/dte_accept_wizard.py`, `wizard/upload_xml.py`, `wizard/masive_dte_accept.py`, `tests/test_accept_replace.py` — black/isort/flake8 (bugbear) clean on `wizard/dte_accept_wizard.py` and `tests/test_accept_replace.py`; legacy files: flake8 fixed only on lines added/changed by this feature, files not reformatted.
+- [X] T032 Run the full test command on the isolated test database and confirm that no test data remains afterwards (no commit leak) — `0 failed, 0 error(s) of 36 tests`; row counts / max ids of res_company, res_users, account_move, mail_message_dte_document, account_payment identical before and after.
+- [ ] T033 Do the manual UI check from quickstart.md on the test database (dialog text matches contracts/accept-dialog.md) — pending: user (needs debugger restart).
+- [X] T034 [P] Document the acceptance and replacement flow in `CLAUDE.md`, in a new section next to "Folio, secuencia y `name`": detection rule, outcomes, no-commit path, cron behaviour
+- [ ] T035 Measure on the test database: open the dialog with 80 selected documents (target < 2 s), and time one replacement from Accept to the result list (target < 30 s, SC-005); record both values in this file — pending: user (needs debugger restart).
 
 ---
 

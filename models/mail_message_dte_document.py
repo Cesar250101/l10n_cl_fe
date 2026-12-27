@@ -368,7 +368,7 @@ class ProcessMailsDocument(models.Model):
                 limit
             )
         )
-        self.browse([line.get("id") for line in self.env.cr.dictfetchall()]).accept_document()
+        self.browse([line.get("id") for line in self.env.cr.dictfetchall()])._accept_without_dialog()
 
 
     def accept_document(self):
@@ -653,6 +653,26 @@ class ProcessMailsDocument(models.Model):
         if outcome in ("replace", "replace_paid"):
             self._send_acceptance_claim(bill)
         self._update_state_from_moves(bill)
+
+    def _accept_without_dialog(self):
+        """Scheduled acceptance (no dialog).
+
+        An unpaid bill without product lines is replaced from the XML and left in draft, each document in its
+        own savepoint. Every other case keeps the accept_document() path, which may commit while creating
+        bills, so it runs outside any savepoint. A failing document gets the error on its chatter and the
+        batch goes on.
+        """
+        for document in self:
+            try:
+                with self.env.cr.savepoint():
+                    outcome, bills, _reason = document._classify_acceptance()
+                    if outcome == "replace":
+                        document._accept_existing_bill("replace", bills, "draft", "automatic")
+                if outcome != "replace":
+                    document.accept_document()
+            except Exception as error:
+                _logger.warning("Scheduled acceptance failed for received document %s", document.id, exc_info=True)
+                document.message_post(body=_("Error en la aceptación automática: %s") % error)
 
     def action_open_accept_wizard(self):
         """Open the accept dialog with one line per selected document."""
