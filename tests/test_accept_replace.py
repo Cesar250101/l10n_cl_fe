@@ -411,6 +411,18 @@ class TestAcceptReplace(FolioCommon):
         self.assertTrue(wizard.has_replacements)
         self.assertEqual(sorted(wizard.line_ids.mapped("outcome")), ["create", "replace"])
 
+    def test_wizard_warning_columns_flags(self):
+        self._make_rcv_bill(5304)
+        wizard = self._open_wizard(self._make_received_document(5304))
+        self.assertFalse(wizard.has_book_warnings)
+        self.assertFalse(wizard.has_po_warnings)
+
+        bill = self._make_rcv_bill(5305)
+        bill.invoice_line_ids[0].purchase_line_id = self._make_purchase_line(self.product_1)
+        wizard = self._open_wizard(self._make_received_document(5305))
+        self.assertFalse(wizard.has_book_warnings)
+        self.assertTrue(wizard.has_po_warnings)
+
     def test_wizard_confirm_replace_links_and_accepts(self):
         bill = self._make_rcv_bill(5303)
         document = self._make_received_document(5303)

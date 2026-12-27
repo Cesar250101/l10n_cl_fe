@@ -33,13 +33,17 @@ class DteAcceptWizard(models.TransientModel):
     )
     has_replacements = fields.Boolean(compute="_compute_flags")
     has_forced_post = fields.Boolean(compute="_compute_flags")
+    has_book_warnings = fields.Boolean(compute="_compute_flags")
+    has_po_warnings = fields.Boolean(compute="_compute_flags")
 
-    @api.depends("line_ids.outcome")
+    @api.depends("line_ids.outcome", "line_ids.book_warning", "line_ids.po_warning")
     def _compute_flags(self):
         for wizard in self:
             outcomes = set(wizard.line_ids.mapped("outcome"))
             wizard.has_replacements = bool(outcomes & {"replace", "replace_paid"})
             wizard.has_forced_post = "replace_paid" in outcomes
+            wizard.has_book_warnings = any(wizard.line_ids.mapped("book_warning"))
+            wizard.has_po_warnings = any(wizard.line_ids.mapped("po_warning"))
 
     @staticmethod
     def _document_label(document):

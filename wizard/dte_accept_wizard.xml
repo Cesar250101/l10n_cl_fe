@@ -7,6 +7,8 @@
             <form string="Aceptar documentos">
                 <field name="has_replacements" invisible="1"/>
                 <field name="has_forced_post" invisible="1"/>
+                <field name="has_book_warnings" invisible="1"/>
+                <field name="has_po_warnings" invisible="1"/>
                 <div class="alert alert-warning" role="alert" attrs="{'invisible': [('has_replacements', '=', False)]}">
                     Los siguientes documentos ya existen como factura de proveedor. La factura existente será
                     reemplazada por el documento que está aceptando (se conservará el mismo registro, pero sus
@@ -30,10 +32,12 @@
                         <field name="currency_id" invisible="1"/>
                         <field name="bill_amount_total"/>
                         <field name="bill_line_count"/>
-                        <field name="outcome"/>
-                        <field name="reason"/>
-                        <field name="book_warning" optional="show"/>
-                        <field name="po_warning" optional="show"/>
+                        <field name="outcome" width="180px"/>
+                        <field name="reason" width="320px"/>
+                        <field name="book_warning"
+                               attrs="{'column_invisible': [('parent.has_book_warnings', '=', False)]}"/>
+                        <field name="po_warning"
+                               attrs="{'column_invisible': [('parent.has_po_warnings', '=', False)]}"/>
                     </tree>
                 </field>
                 <group>
