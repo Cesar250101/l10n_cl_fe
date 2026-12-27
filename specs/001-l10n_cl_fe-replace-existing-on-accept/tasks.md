@@ -80,7 +80,7 @@
 
 ### Tests for User Story 2 ⚠️
 
-- [ ] T021 [US2] Write RED tests in `tests/test_accept_replace.py`:
+- [X] T021 [US2] Write RED tests in `tests/test_accept_replace.py`:
   - `replace` + `posted` → the bill is posted with total `MntTotal`.
   - `create` + `draft` → the new bill stays in draft.
   - `replace` + `posted` with a lock date that blocks posting → an error is reported, the bill content and the document state are unchanged.
@@ -90,9 +90,9 @@
 
 ### Implementation for User Story 2
 
-- [ ] T022 [US2] Apply `post_choice` in `_replace_bill_from_xml` in `models/mail_message_dte_document.py`: post (`_post()`) when `posted`, leave in draft otherwise (data-model.md `mail.message.dte.accept.wizard.post_choice`; state table in data-model.md)
-- [ ] T023 [US2] In `wizard/upload_xml.py`, make `do_create_inv` skip the post and the rounding re-post when `self.env.context.get('dte_accept_post_choice') == 'draft'`. Pass that context from `action_confirm()` in `wizard/dte_accept_wizard.py` for `create` lines (research D7)
-- [ ] T024 [US2] Run the US1 + US2 tests and record the GREEN result in this file
+- [X] T022 [US2] Apply `post_choice` in `_replace_bill_from_xml` in `models/mail_message_dte_document.py`: post (`_post()`) when `posted`, leave in draft otherwise (data-model.md `mail.message.dte.accept.wizard.post_choice`; state table in data-model.md)
+- [X] T023 [US2] In `wizard/upload_xml.py`, make `do_create_inv` skip the post and the rounding re-post when `self.env.context.get('dte_accept_post_choice') == 'draft'`. Pass that context from `action_confirm()` in `wizard/dte_accept_wizard.py` for `create` lines (research D7)
+- [X] T024 [US2] Run the US1 + US2 tests and record the GREEN result in this file — GREEN 2026-12-26 on `clicksale`: `0 failed, 0 error(s) of 32 tests` (RED before W2 code: `5 failed, 0 error(s) of 32 tests`); data snapshot identical before and after.
 
 **Checkpoint**: US1 and US2 both pass.
 
@@ -106,7 +106,7 @@
 
 ### Tests for User Story 3 ⚠️
 
-- [ ] T025 [US3] Write RED tests in `tests/test_accept_replace.py`:
+- [X] T025 [US3] Write RED tests in `tests/test_accept_replace.py`:
   - A posted RCV bill fully paid by a registered payment, accepted with `draft` → the bill ends posted with the XML lines, the same payment is reconciled, and `payment_state` and `amount_residual` are unchanged.
   - The same case with a partial payment.
   - A different total → `blocked_totals`, nothing changes.
@@ -114,11 +114,11 @@
 
 ### Implementation for User Story 3
 
-- [ ] T026 [US3] In `_replace_bill_from_xml` in `models/mail_message_dte_document.py`:
+- [X] T026 [US3] In `_replace_bill_from_xml` in `models/mail_message_dte_document.py`:
   - Before `button_draft()`, capture `_get_reconciled_amls()`, `payment_state` and `amount_residual`.
   - When there are payments, force `_post()`, reconcile the payable/receivable line with the captured lines, call `_compute_payment_state()` explicitly, and raise if the state or residual differ, so the savepoint rolls back (research D5; spec FR-008).
-- [ ] T027 [US3] Compute `has_forced_post` (data-model.md `mail.message.dte.accept.wizard.has_forced_post`) in `wizard/dte_accept_wizard.py`, and ignore `post_choice` for `replace_paid` lines in `action_confirm()`
-- [ ] T028 [US3] Run all tests and record the GREEN result in this file
+- [X] T027 [US3] Compute `has_forced_post` (data-model.md `mail.message.dte.accept.wizard.has_forced_post`) in `wizard/dte_accept_wizard.py`, and ignore `post_choice` for `replace_paid` lines in `action_confirm()`
+- [X] T028 [US3] Run all tests and record the GREEN result in this file — GREEN 2026-12-26 on `clicksale`: `0 failed, 0 error(s) of 32 tests` (RED before W2 code: `5 failed, 0 error(s) of 32 tests`); data snapshot identical before and after.
 
 **Checkpoint**: All user stories pass.
 

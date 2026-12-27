@@ -986,6 +986,9 @@ class UploadXMLWizard(models.TransientModel):
         for dte in dtes:
             try:
                 to_post = self.type == "ventas" or self.option == "accept"
+                if self.type == "compras" and self.env.context.get("dte_accept_post_choice") == "draft":
+                    # Accept dialog with "Borrador": create the bill without posting it.
+                    to_post = False
                 company_id = self.document_id.company_id
                 documento = dte.find("Documento")
                 path_rut = "Encabezado/Receptor/RUTRecep"

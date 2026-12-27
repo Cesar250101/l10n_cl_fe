@@ -15,6 +15,8 @@ from .supabase_dte import SupabaseDteClient, SupabaseDteError
 
 
 _logger = logging.getLogger(__name__)
+
+EXISTING_BILL_OUTCOMES = ("replace", "replace_paid", "link_only")
 try:
     from facturacion_electronica import facturacion_electronica as fe
 except ImportError:
@@ -469,8 +471,7 @@ class ProcessMailsDocument(models.Model):
         return documento
 
     def _xml_total(self):
-        documento = self._xml_documento(self._accept_upload_wizard())
-        return float(documento.find("Encabezado/Totales/MntTotal").text)
+        return self._documento_total(self._xml_documento(self._accept_upload_wizard()))
 
     @staticmethod
     def _bill_has_product_detail(bill):
@@ -557,20 +558,25 @@ class ProcessMailsDocument(models.Model):
         """Replace the lines, taxes and totals of ``bill`` with the XML of this document, keeping the record.
 
         Runs inside a savepoint and never commits: any error leaves ``bill`` as it was.
-        ``post_choice`` is the state chosen in the dialog; posting is applied by a later increment, so the
-        bill is left in draft for now.
+        ``post_choice`` (``draft``/``posted``) is the state chosen in the dialog. A bill with payments is always
+        posted again and reconciled with the same payments; its payment state and residual must not change.
         """
         self.ensure_one()
         bill.ensure_one()
-        if bill._get_reconciled_amls():
-            raise UserError(
-                _("La factura %s tiene pagos registrados; su reemplazo aún no está disponible.") % bill.display_name
-            )
         wizard = self._accept_upload_wizard()
         documento = self._xml_documento(wizard)
         currency = bill.currency_id or bill.company_id.currency_id
         previous_total = bill.amount_total
         previous_lines = len(bill.invoice_line_ids.filtered(lambda line: line.display_type == "product"))
+        previous_name = bill.name if bill.state == "posted" else False
+        counterpart = bill._get_reconciled_amls()
+        payment_state, amount_residual = bill.payment_state, bill.amount_residual
+        if counterpart and currency.compare_amounts(previous_total, self._documento_total(documento)) != 0:
+            raise UserError(
+                _("La factura %s tiene pagos y su total es distinto del total del XML; no se reemplaza.")
+                % bill.display_name
+            )
+        to_post = post_choice == "posted" or bool(counterpart)
         with self.env.cr.savepoint():
             data = wizard.with_company(bill.company_id)._get_data(documento, bill.company_id)
             for key in self._REPLACE_KEEP_KEYS:
@@ -578,7 +584,14 @@ class ProcessMailsDocument(models.Model):
             if bill.state == "posted":
                 bill.button_draft()
             bill.write(data)
-            wizard._ajustar_redondeo_total(bill, documento, to_post=False)
+            if to_post:
+                bill._post(soft=False)
+            wizard._ajustar_redondeo_total(bill, documento, to_post=to_post)
+            if previous_name and bill.name != previous_name:
+                # l10n_cl_fe's _post renumbers the move: keep the number it already had.
+                bill.name = previous_name
+            if counterpart:
+                self._reconcile_again(bill, counterpart, payment_state, amount_residual)
             origins = {"manual": _("aceptación manual"), "automatic": _("aceptación automática")}
             bill.message_post(
                 body=Markup("<p>%s</p><ul><li>%s</li><li>%s</li><li>%s</li><li>%s</li></ul>")
@@ -592,6 +605,24 @@ class ProcessMailsDocument(models.Model):
                 )
             )
         return bill
+
+    @staticmethod
+    def _documento_total(documento):
+        return float(documento.find("Encabezado/Totales/MntTotal").text)
+
+    @staticmethod
+    def _reconcile_again(bill, counterpart, payment_state, amount_residual):
+        """Reconcile ``bill`` with the payment lines it had before the replacement and check the result."""
+        lines = bill.line_ids.filtered(lambda line: line.account_id in counterpart.account_id and not line.reconciled)
+        (lines | counterpart).reconcile()
+        # Reconciling through the ORM can leave payment_state stale (for example 'partial' with residual 0).
+        bill._compute_payment_state()
+        currency = bill.currency_id or bill.company_id.currency_id
+        if bill.payment_state != payment_state or currency.compare_amounts(bill.amount_residual, amount_residual):
+            raise UserError(
+                _("No se pudo volver a conciliar la factura %s con sus pagos (estado %s, saldo %s; antes %s, %s).")
+                % (bill.display_name, bill.payment_state, bill.amount_residual, payment_state, amount_residual)
+            )
 
     def _send_acceptance_claim(self, moves):
         """SII acceptance step that do_create_inv runs after creating bills (claim ACD, receipt and approval)."""
@@ -610,16 +641,16 @@ class ProcessMailsDocument(models.Model):
     def _accept_existing_bill(self, outcome, bill, post_choice="draft", origin="manual"):
         """Accept this document against ``bill``: replace its content when the outcome says so, then link."""
         self.ensure_one()
-        if outcome not in ("replace", "link_only"):
-            raise UserError(_("El reemplazo de facturas con pagos registrados aún no está disponible."))
+        if outcome not in EXISTING_BILL_OUTCOMES:
+            raise UserError(_("El documento no se puede aceptar contra la factura existente."))
         try:
             self.get_dte_claim()
         except Exception as e:
             _logger.warning("Problema al obtener claim desde accept %s" % str(e), exc_info=True)
-        if outcome == "replace":
+        if outcome in ("replace", "replace_paid"):
             self._replace_bill_from_xml(bill, post_choice, origin)
         self.move_id = bill
-        if outcome == "replace":
+        if outcome in ("replace", "replace_paid"):
             self._send_acceptance_claim(bill)
         self._update_state_from_moves(bill)
 

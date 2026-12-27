@@ -419,3 +419,102 @@ class TestAcceptReplace(FolioCommon):
         action = self.env["sii.dte.masive.accept.wizard"].with_context(
             active_ids=documents.ids).create({}).confirm()
         self.assertEqual(action["res_model"], "mail.message.dte.accept.wizard")
+
+    # ------------------------------------------------------------------ T021 post choice (US2)
+
+    def test_wizard_defaults_to_draft(self):
+        wizard = self._open_wizard(self._make_received_document(5401))
+        self.assertEqual(wizard.post_choice, "draft")
+
+    def test_replace_with_posted_choice_posts_with_xml_total(self):
+        bill = self._make_rcv_bill(5402)
+        document = self._make_received_document(5402)
+        wizard = self._open_wizard(document)
+        wizard.post_choice = "posted"
+        wizard.action_confirm()
+        self.assertEqual(document.move_id, bill)
+        self.assertEqual(bill.state, "posted")
+        self.assertAlmostEqual(bill.amount_total, 11900)
+        self.assertEqual(self._product_lines(bill).mapped("product_id"), self.product_1 | self.product_2)
+
+    def test_replace_posted_bill_with_posted_choice_keeps_name(self):
+        bill = self._make_rcv_bill(5403)
+        bill.action_post()
+        name = bill.name
+        document = self._make_received_document(5403)
+        document._replace_bill_from_xml(bill, "posted", "manual")
+        self.assertEqual(bill.state, "posted")
+        self.assertEqual(bill.name, name)
+        self.assertEqual(self._product_lines(bill).mapped("product_id"), self.product_1 | self.product_2)
+
+    @mute_logger("odoo.addons.l10n_cl_fe.wizard.upload_xml")
+    def test_create_with_draft_choice_leaves_new_bill_in_draft(self):
+        document = self._make_received_document(5404)
+        self._open_wizard(document).action_confirm()
+        self.assertTrue(document.move_id)
+        self.assertEqual(document.move_id.state, "draft")
+        self.assertAlmostEqual(document.move_id.amount_total, 11900)
+
+    @mute_logger("odoo.addons.l10n_cl_fe.wizard.upload_xml")
+    def test_create_with_posted_choice_posts_new_bill(self):
+        document = self._make_received_document(5405)
+        wizard = self._open_wizard(document)
+        wizard.post_choice = "posted"
+        wizard.action_confirm()
+        self.assertEqual(document.move_id.state, "posted")
+
+    @mute_logger("odoo.addons.l10n_cl_fe.wizard.dte_accept_wizard")
+    def test_replace_blocked_by_lock_date_changes_nothing(self):
+        # Odoo 16 moves a draft bill's date past the lock date when posting, so the blocking case is a
+        # bill already posted inside the locked period: it cannot go back to draft.
+        bill = self._make_rcv_bill(5406)
+        bill.action_post()
+        self.company.fiscalyear_lock_date = date(2026, 12, 10)
+        before = (bill.state, bill.amount_total, self._product_lines(bill).ids)
+        document = self._make_received_document(5406)
+        wizard = self._open_wizard(document)
+        wizard.post_choice = "posted"
+        action = wizard.action_confirm()
+        self.assertEqual(action.get("tag"), "display_notification")
+        self.assertEqual((bill.state, bill.amount_total, self._product_lines(bill).ids), before)
+        self.assertEqual(document.state, "draft")
+        self.assertFalse(document.move_id)
+
+    # ------------------------------------------------------------------ T025 paid bills (US3)
+
+    def _assert_replaced_keeping_payment(self, amount):
+        bill = self._make_rcv_bill(5500 + int(amount))
+        self._pay(bill, amount)
+        payments = bill._get_reconciled_payments()
+        self.assertTrue(payments)
+        before = (bill.name, bill.payment_state, bill.amount_residual)
+        document = self._make_received_document(5500 + int(amount))
+        wizard = self._open_wizard(document)
+        self.assertEqual(wizard.line_ids.outcome, "replace_paid")
+        self.assertTrue(wizard.has_forced_post)
+        wizard.action_confirm()
+        self.assertEqual(document.move_id, bill)
+        self.assertEqual(document.state, "accepted")
+        self.assertEqual(bill.state, "posted", "a bill with payments always ends posted")
+        self.assertEqual(self._product_lines(bill).mapped("product_id"), self.product_1 | self.product_2)
+        self.assertEqual(bill._get_reconciled_payments(), payments)
+        self.assertEqual((bill.name, bill.payment_state), before[:2])
+        self.assertAlmostEqual(bill.amount_residual, before[2])
+
+    def test_replace_fully_paid_bill_keeps_payment(self):
+        self._assert_replaced_keeping_payment(11900)
+
+    def test_replace_partially_paid_bill_keeps_payment(self):
+        self._assert_replaced_keeping_payment(5000)
+
+    def test_paid_bill_with_different_total_is_blocked(self):
+        bill = self._make_rcv_bill(5601, total=23800)
+        self._pay(bill)
+        before = (bill.state, bill.payment_state, self._product_lines(bill).ids)
+        document = self._make_received_document(5601)
+        wizard = self._open_wizard(document)
+        self.assertEqual(wizard.line_ids.outcome, "blocked_totals")
+        with self.assertRaises(UserError):
+            wizard.action_confirm()
+        self.assertEqual((bill.state, bill.payment_state, self._product_lines(bill).ids), before)
+        self.assertEqual(document.state, "draft")

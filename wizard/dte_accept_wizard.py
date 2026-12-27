@@ -78,7 +78,7 @@ class DteAcceptWizard(models.TransientModel):
         for line in acceptable.filtered(lambda line: line.outcome == "create"):
             document = line.document_id
             try:
-                document.accept_document()
+                document.with_context(dte_accept_post_choice=self.post_choice).accept_document()
             except Exception as error:
                 _logger.warning("Error accepting received document %s", document.id, exc_info=True)
                 failures.append((document, str(error)))
