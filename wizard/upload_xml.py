@@ -199,32 +199,43 @@ class UploadXMLWizard(models.TransientModel):
                     send_mail = self.env["mail.mail"].sudo().create(values)
                     send_mail.send()
 
-    def _find_supplier(self, rut, company, any_company=False):
-        """Existing contact of an issuer RUT: of the company, else global, else (``any_company``) of any one."""
-        vat = self.format_rut(rut)
-        vats = [vat]
+    def _shares_contacts(self):
+        """Whether a contact can belong to several companies (``base_localizacion_clientes``)."""
+        return "partner_company_ids" in self.env["res.partner"]._fields
+
+    def _find_supplier(self, rut, company):
+        """Contact of an issuer RUT usable on the documents of ``company``.
+
+        A private contact of another company is only used after adding ``company`` to its companies; without
+        that possibility it is not returned.
+        """
+        vats = [self.format_rut(rut)]
         digits = rut.replace("-", "").upper()
         if len(digits) > 1:
             vats += self.env["sii.rcv.purchase.wizard"]._vat_variants(digits[:-1].lstrip("0"), digits[-1])
         domain = [("active", "=", True), ("parent_id", "=", False), ("vat", "in", vats)]
-        partners = self.env["res.partner"].sudo() if any_company else self.env["res.partner"]
+        partners = self.env["res.partner"].sudo()
         found = partners.search(domain + [("company_id", "=", company.id)], limit=1)
         if not found:
             found = partners.search(domain + [("company_id", "=", False)], limit=1)
-        if not found and any_company:
-            found = partners.search(domain, limit=1)
+        if not found and self._shares_contacts():
+            found = partners.search(domain + [("partner_company_ids", "in", company.id)], limit=1)
+            if not found:
+                found = partners.search(domain, order="id", limit=1)
+                if found:
+                    found.write({"partner_company_ids": [(4, company.id)]})
         return self.env["res.partner"].browse(found.id)
 
     def _ensure_supplier(self, emisor, company):
-        """Supplier of a received document, created from the XML emitter when it does not exist.
+        """Supplier of a purchase document of ``company``, created from the XML emitter when it does not exist.
 
-        Never raises: a supplier that cannot be created must not prevent registering the document.
+        Staging and acceptance both use it, so they always end with the same contact. Never raises: a supplier
+        that cannot be created must not prevent registering the document.
         """
         partners = self.env["res.partner"]
         try:
             with self.env.cr.savepoint():
-                rut = emisor.findtext("RUTEmisor")
-                found = self._find_supplier(rut, company, any_company=True)
+                found = self._find_supplier(emisor.findtext("RUTEmisor"), company)
                 if found:
                     return found
                 values = self.with_context(dte_create_supplier=True)._get_data_partner(emisor)
@@ -692,10 +703,18 @@ class UploadXMLWizard(models.TransientModel):
         Emisor = Encabezado.find(type)
         RUT = Emisor.find(rut_path).text
         invoice = {}
-        if document and self.type == "compras":
+        if self.type == "compras":
             partner_id = self._ensure_supplier(Emisor, company_id)
         else:
-            partner_id = self._find_supplier(RUT, company_id)
+            partner_id = self.env["res.partner"].search(
+                [
+                    ("active", "=", True),
+                    ("parent_id", "=", False),
+                    ("vat", "=", self.format_rut(RUT)),
+                    ("company_id", "=", company_id.id),
+                ],
+                limit=1,
+            )
             if not partner_id:
                 partner_id = self._create_partner(Encabezado.find("%s" % type))
         if not document:
@@ -1165,11 +1184,7 @@ class UploadXMLWizard(models.TransientModel):
         RUT = documento.find(path_rut).text
         Encabezado = documento.find("Encabezado")
         price_included = Encabezado.find("MntBruto")
-        partner = self.env["res.partner"].search(
-            [("active", "=", True), ("parent_id", "=", False), ("vat", "=", self.format_rut(RUT)),]
-        )
-        if not partner:
-            partner = self._create_partner(Encabezado.find("Emisor"))
+        partner = self._ensure_supplier(Encabezado.find("Emisor"), company)
         purchase_vals = self._prepare_purchase(documento, company, partner)
         self._purchase_exist(purchase_vals, partner)
         document_id = self._dte_exist(documento)

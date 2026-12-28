@@ -494,6 +494,7 @@ class TestDteSupplierMatch(FolioCommon):
         xml = _dte_xml(folio, lines, rut=emitter_rut)
         return self.env["mail.message.dte.document"].create(
             {
+                "dte_id": self.env["mail.message.dte"].create({"name": "zz_antiguo_%s.xml" % folio}).id,
                 "company_id": self.company.id,
                 "document_class_id": self.env["sii.document_class"].search([("sii_code", "=", 33)], limit=1).id,
                 "number": str(folio),
@@ -664,3 +665,53 @@ class TestDteSupplierMatch(FolioCommon):
             {"xml_file": base64.b64encode(xml.encode("ISO-8859-1")), "filename": "zz_calce_990607.xml"}
         ).confirm(ret=True)
         self.assertEqual((rate.price, str(rate.dte_price_date)), (200, "2026-12-05"))
+
+
+    # ------------------------------------------------------------------ review 5: one supplier contact
+
+    def _foreign_contact(self, rut):
+        other = self.env["res.company"].create({"name": "Ajena Calce %s" % rut})
+        contact = self.env["res.partner"].create(
+            {"name": "Contacto de otra empresa", "vat": "CL" + rut.replace("-", ""), "company_id": other.id}
+        )
+        self.assertEqual(contact.company_id, other)
+        return contact
+
+    def test_contact_of_another_company_is_shared_when_supported(self):
+        if "partner_company_ids" not in self.env["res.partner"]._fields:
+            self.skipTest("base_localizacion_clientes is not installed")
+        rut = _rut(77913573)
+        contact = self._foreign_contact(rut)
+        other = contact.company_id
+        document = self._arrive(990701, [{"name": "Qwzz cosa compartida"}], rut=rut)
+        self.assertEqual(document.partner_id, contact)
+        self.assertIn(self.company, contact.partner_company_ids)
+        self.assertEqual(contact.company_id, other)
+
+    def test_contact_of_another_company_is_not_used_without_sharing(self):
+        rut = _rut(77913574)
+        contact = self._foreign_contact(rut)
+        wizard_model = type(self.env["sii.dte.upload_xml.wizard"])
+        with mock.patch.object(wizard_model, "_shares_contacts", lambda self_: False, create=True):
+            document = self._arrive(990702, [{"name": "Qwzz cosa privada"}], rut=rut)
+            self.assertNotEqual(document.partner_id, contact)
+            self.assertEqual(document.partner_id.company_id, self.company)
+            self._accept(document)
+            self.assertEqual(document.move_id.partner_id, document.partner_id)
+        self.assertEqual(len(self._suppliers(rut)), 2)
+
+    def test_staging_and_acceptance_use_the_same_supplier(self):
+        document = self._arrive(990703, [{"name": "Qwzz cosa unica"}])
+        self._accept(document)
+        self.assertEqual(document.move_id.partner_id, document.partner_id)
+        self.assertEqual(len(self._suppliers()), 1)
+
+    def test_acceptance_of_an_old_document_creates_the_supplier_in_its_company(self):
+        self.env.user.company_ids |= self.env["res.company"].create({"name": "Activa Calce"})
+        document = self._old_document(990704, [{"name": "Qwzz cosa antigua"}])
+        wizard = document._accept_upload_wizard()
+        documento = document._xml_documento(wizard)
+        data = wizard._prepare_invoice(documento, self.company, wizard._get_journal("33", self.company))
+        partner = self.env["res.partner"].browse(data["partner_id"])
+        self.assertEqual(partner.company_id, self.company)
+        self.assertEqual(self._suppliers(), partner)
