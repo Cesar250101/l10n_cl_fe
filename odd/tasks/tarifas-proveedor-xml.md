@@ -11,7 +11,7 @@ received document lines carry `product_id` before acceptance.
 - [x] T1 Product matcher (`models/dte_product_matcher.py`) with tests.
 - [x] T2 XML arrival: create supplier, match lines, upsert supplierinfo.
 - [x] T3 Partner tab, supplierinfo match fields, manual learning.
-- [ ] T4 Acceptance uses the matcher; fix multiple/empty supplierinfo errors.
+- [x] T4 Acceptance uses the matcher; fix multiple/empty supplierinfo errors.
 - [ ] T5 "Match products" action on received documents; version 0.40.16.
 
 ## Acceptance checks
@@ -25,3 +25,6 @@ received document lines carry `product_id` before acceptance.
 - T2: RED 7 failed, 1 error of 23; GREEN 0 failed, 0 errors of 23; row counts unchanged.
   Credit/debit notes (56, 61) create the supplier but never touch rates.
 - T3: RED 5 failed of 29; GREEN 0 failed, 0 errors of 29; row counts unchanged.
+- T4: RED 3 failed, 1 error of 35; GREEN `TestDteSupplierMatch`, `TestUploadXmlPreDocumentNewProduct` and
+  `TestAcceptReplace` 0 failed, 0 errors of 74; row counts unchanged. `_buscar_producto` keeps its signature
+  (`simple_api_rcv` and `account_vendor_bill_fetchmail` override it).

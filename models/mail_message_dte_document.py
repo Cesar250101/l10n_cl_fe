@@ -4,6 +4,7 @@ import logging
 import re
 from datetime import datetime
 from dateutil.relativedelta import relativedelta
+from lxml import etree
 from markupsafe import Markup
 from odoo import api, fields, models, registry
 from odoo.exceptions import UserError
@@ -273,6 +274,64 @@ class ProcessMailsDocument(models.Model):
     # Supplier rates learned from the XML
     # ------------------------------------------------------------------
 
+    def _dte_documento(self):
+        """``Documento`` node of the stored XML, or ``None``."""
+        self.ensure_one()
+        xml = re.sub(r"<\?xml\b[^>]*\?>", "", self.xml or "").replace('xmlns="http://www.sii.cl/SiiDte"', "")
+        if not xml.strip():
+            return None
+        root = etree.fromstring(xml, parser=etree.XMLParser(remove_blank_text=True))
+        return root if root.tag == "Documento" else root.find(".//Documento")
+
+    def _match_products(self):
+        """Fill the lines that have no product and the supplier rates, from the stored XML."""
+        matcher = self.env["dte.product.matcher"]
+        wizard = self.env["sii.dte.upload_xml.wizard"]
+        for document in self:
+            documento = document._dte_documento()
+            if documento is None:
+                continue
+            if not document.partner_id:
+                emisor = documento.find("Encabezado/Emisor")
+                if emisor is not None:
+                    document.partner_id = wizard._ensure_supplier(emisor, document.company_id)
+            pending = []
+            for node in documento.findall("Detalle"):
+                item = matcher.xml_item(node)
+                line = document._dte_line(item)
+                if not line:
+                    continue
+                if not line.dte_item_name:
+                    line.write({"dte_item_name": item["name"], "dte_item_code": item["code"]})
+                # A product removed by hand is not guessed again.
+                if not line.product_id and line.dte_match_method != "manual":
+                    pending.append((item, line))
+            results = matcher.match_items(
+                [item for item, _line in pending],
+                document.partner_id,
+                document.company_id,
+                use_ai=bool(document.partner_id),
+            )
+            for (_item, line), result in zip(pending, results):
+                if result:
+                    line.with_context(dte_auto_match=True).write(
+                        {
+                            "product_id": result["product"].id,
+                            "dte_match_method": result["method"],
+                            "dte_match_score": result["score"],
+                        }
+                    )
+            document._upsert_supplierinfo(documento)
+
+    def _match_products_safe(self):
+        """Same as ``_match_products`` without ever blocking the acceptance of a document."""
+        for document in self:
+            try:
+                with self.env.cr.savepoint():
+                    document._match_products()
+            except Exception:
+                _logger.warning("Products of received document %s could not be matched", document.id, exc_info=True)
+
     def _dte_line(self, item):
         """Document line of a ``Detalle`` node (the additional tax lines share sequence numbers)."""
         self.ensure_one()
@@ -455,6 +514,7 @@ class ProcessMailsDocument(models.Model):
             if r.move_id:
                 resp = r.move_id.ids
             else:
+                r._match_products_safe()
                 vals = {
                     "xml_file": r.xml.encode("ISO-8859-1"),
                     "filename": r.dte_id.name,
@@ -650,6 +710,7 @@ class ProcessMailsDocument(models.Model):
             )
         to_post = post_choice == "posted" or bool(counterpart)
         with self.env.cr.savepoint():
+            self._match_products_safe()
             data = wizard.with_company(bill.company_id)._get_data(documento, bill.company_id)
             for key in self._REPLACE_KEEP_KEYS:
                 data.pop(key, None)

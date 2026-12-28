@@ -386,88 +386,94 @@ class UploadXMLWizard(models.TransientModel):
         return product_id
 
     def _buscar_producto(self, document_id, line, company_id,price_included=False, exenta=False, refund=False):
+        """Product of a ``Detalle`` node, created when unknown unless the document is only being staged.
+
+        The context key ``dte_matched`` tells that the caller already ran the matcher without finding a product.
+        Keep this signature: other modules override it.
+        """
         default_code = False
-        CdgItem = line.find("CdgItem")
         NmbItem = line.find("NmbItem").text
         if NmbItem.isspace():
             NmbItem = "Producto Genérico"
         query = False
-        product_id = False
-        if CdgItem is not None:
-            for c in line.findall("CdgItem"):
-                VlrCodigo = c.find("VlrCodigo")
-                if VlrCodigo is None or VlrCodigo.text is None or VlrCodigo.text.isspace():
-                    continue
-                TpoCodigo = c.find("TpoCodigo").text
-                if TpoCodigo == "ean13":
-                    query = [("barcode", "=", VlrCodigo.text)]
-                elif TpoCodigo == "INT1":
-                    query = [("default_code", "=", VlrCodigo.text)]
-                default_code = VlrCodigo.text
+        for c in line.findall("CdgItem"):
+            VlrCodigo = c.find("VlrCodigo")
+            if VlrCodigo is None or VlrCodigo.text is None or VlrCodigo.text.isspace():
+                continue
+            TpoCodigo = c.find("TpoCodigo").text
+            if TpoCodigo == "ean13":
+                query = [("barcode", "=", VlrCodigo.text)]
+            elif TpoCodigo == "INT1" and self.type == "ventas":
+                # On purchases the code is the supplier's: it only counts together with the name (matcher).
+                query = [("default_code", "=", VlrCodigo.text)]
+            default_code = VlrCodigo.text
         if not query:
             query = [("name", "=", NmbItem)]
 
-        product_supplier = False
-        query2 = [("partner_id", "=", document_id.partner_id.id)]
-        if default_code:
-            query2.append(("product_code", "=", default_code))
-        else:
-            query2.append(("product_name", "=", NmbItem))
-        product_supplier = self.env["product.supplierinfo"].search(query2)
-        if product_supplier and not product_supplier.product_tmpl_id.active:
-            raise UserError(_("Plantilla Producto para el proveedor marcado como archivado"))
-        product_id = product_supplier.product_id or product_supplier.product_tmpl_id.product_variant_id
+        partner = document_id.partner_id.commercial_partner_id
+        rates = self.env["product.supplierinfo"]
+        if partner:
+            rates = rates.search(
+                [
+                    ("partner_id", "in", (partner | document_id.partner_id).ids),
+                    ("company_id", "in", [False, company_id.id]),
+                ],
+                order="id desc",
+            )._dte_same_article(default_code, NmbItem)
 
+        product_id = self.env["product.product"]
+        if self.type == "compras" and not self.env.context.get("dte_matched"):
+            matches = self._match_xml_lines([line], document_id.partner_id, company_id, use_ai=False) or {}
+            match = matches.get(line.findtext("NroLinDet"))
+            if match:
+                product_id = match["product"]
+        linked = rates.filtered("product_tmpl_id")
+        if not product_id and linked:
+            usable = linked.filtered(lambda rate: rate.product_tmpl_id.active)
+            if not usable:
+                raise UserError(_("Plantilla Producto para el proveedor marcado como archivado"))
+            product_id = usable[0].product_id or usable[0].product_tmpl_id.product_variant_id
         if not product_id:
             product_id = self.env["product.product"].search(query,limit=1)
 
-        if not product_id and self.type == "compras":
-            query2 = [("partner_id", "=", document_id.partner_id.id)]
-            if default_code:
-                query2.append(("product_code", "=", default_code))
-            else:
-                query2.append(("product_name", "=", NmbItem))
-            product_supplier = self.env["product.supplierinfo"].search(query2)
-            if product_supplier and not product_supplier.product_tmpl_id.active:
-                raise UserError(_("Plantilla Producto para el proveedor marcado como archivado"))
-            product_id = product_supplier.product_id or product_supplier.product_tmpl_id.product_variant_id
-            if not product_id:
-                if not self.pre_process:
-                    product_id = self._create_prod(line, company_id,price_included, exenta, refund)
-                else:
-                    code = ""
-                    coma = ""
-                    for c in line.findall("CdgItem"):
-                        code=""
-                        try:
-                            code += coma + c.find("TpoCodigo").text + " " + c.find("VlrCodigo").text
-                            coma = ", "
-                        except:
-                            pass
-                    return NmbItem + "" + code
-        elif self.type == "ventas" and not product_id:
-            product_id = self._create_prod(line, company_id, price_included,
-                                           exenta, refund)
-        if not product_supplier and document_id.partner_id and self.type == "compras":
-            price = float(
-                line.find("PrcItem").text if line.find("PrcItem") is not None else line.find("MontoItem").text
-            )
-            if price_included:
-                price = product_id.supplier_taxes_id.compute_all(price, self.env.user.company_id.currency_id, 1)[
-                    "total_excluded"
-                ]
-            supplier_info = {
-                "partner_id": document_id.partner_id.id,
-                "product_name": NmbItem,
-                "product_code": default_code,
-                "product_tmpl_id": product_id.product_tmpl_id.id,
-                "price": price,
-                "product_id": product_id.id,
-            }
-            self.env["product.supplierinfo"].create(supplier_info)
+        if not product_id:
+            if self.type == "compras" and self.pre_process:
+                code = ""
+                coma = ""
+                for c in line.findall("CdgItem"):
+                    code=""
+                    try:
+                        code += coma + c.find("TpoCodigo").text + " " + c.find("VlrCodigo").text
+                        coma = ", "
+                    except:
+                        pass
+                return NmbItem + "" + code
+            product_id = self._create_prod(line, company_id, price_included, exenta, refund)
+        if partner and self.type == "compras" and not linked:
+            self._link_supplier_rates(rates, partner, company_id, product_id, line, NmbItem, default_code,
+                                      price_included)
         if not product_id.active:
             raise UserError(_("Producto para el proveedor marcado como archivado"))
         return product_id
+
+    def _link_supplier_rates(self, rates, partner, company_id, product_id, line, name, code, price_included):
+        """Remember ``product_id`` for the supplier article: complete its empty rates or create one."""
+        values = {"product_id": product_id.id, "product_tmpl_id": product_id.product_tmpl_id.id}
+        if rates:
+            # A rate emptied by hand stays empty.
+            rates.filtered(lambda rate: rate.dte_match_method != "manual").with_context(dte_auto_match=True).write(
+                values
+            )
+            return
+        gross = price_included is not None and price_included is not False
+        values.update(
+            partner_id=partner.id,
+            company_id=company_id.id,
+            product_name=name,
+            product_code=code,
+            price=self.env["dte.product.matcher"].xml_item(line, 19 if gross else 0)["price"],
+        )
+        self.env["product.supplierinfo"].create(values)
 
     def _buscar_purchase_line_id(self, line_new):
         if not self.purchase_to_done:
@@ -502,11 +508,12 @@ class UploadXMLWizard(models.TransientModel):
             product_id = line_id.product_id
         elif match:
             product_id = match["product"]
-        elif matches is not None:
+        elif matches is not None and document:
             # Staging a received document: a line without match stays without product.
             product_id = line.findtext("NmbItem") or ""
         else:
-            product_id = self._buscar_producto(document_id, line, company_id, price_included, exenta, refund)
+            wizard = self.with_context(dte_matched=True) if matches is not None else self
+            product_id = wizard._buscar_producto(document_id, line, company_id, price_included, exenta, refund)
         uom_id = False
         for p in product_id:
             if not isinstance(p, str):
@@ -776,13 +783,13 @@ class UploadXMLWizard(models.TransientModel):
             )
         return journal_id
 
-    def _match_xml_lines(self, documento, partner, company_id):
-        """Products of the lines of a document being staged, by line number. ``None`` if matching failed."""
+    def _match_xml_lines(self, nodes, partner, company_id, use_ai=True):
+        """Products of ``Detalle`` nodes, by line number. ``None`` if matching failed."""
         matcher = self.env["dte.product.matcher"]
         try:
             with self.env.cr.savepoint():
-                items = [matcher.xml_item(line) for line in documento.findall("Detalle")]
-                results = matcher.match_items(items, partner, company_id, use_ai=bool(partner))
+                items = [matcher.xml_item(line) for line in nodes]
+                results = matcher.match_items(items, partner, company_id, use_ai=use_ai and bool(partner))
                 return {item["nro"]: result for item, result in zip(items, results) if result}
         except Exception:
             _logger.warning("The lines of a received DTE could not be matched", exc_info=True)
@@ -796,8 +803,14 @@ class UploadXMLWizard(models.TransientModel):
         exenta = dc.es_factura_exenta() or dc.es_boleta_exenta()
         lines = []
         matches = None
-        if document and self.type == "compras":
-            matches = self._match_xml_lines(documento, partner or self.env["res.partner"], company_id)
+        if self.type == "compras":
+            # One matcher run per document; lines that already have a product are left alone.
+            resolved = set(document_id.invoice_line_ids.filtered("product_id").mapped("sequence")
+                           if document_id else [])
+            nodes = [line for line in documento.findall("Detalle")
+                     if int(line.findtext("NroLinDet") or 0) not in resolved]
+            partner = partner or self.env["res.partner"]
+            matches = self._match_xml_lines(nodes, partner, company_id, use_ai=document)
         for line in documento.findall("Detalle"):
             new_line = self._prepare_line(line, document_id, move_type,
                                         company_id, fpos, price_included,

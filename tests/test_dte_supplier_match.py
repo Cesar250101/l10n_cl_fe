@@ -3,8 +3,10 @@ import json
 from unittest import mock
 
 import requests
+from lxml import etree
 
 from odoo import sql_db
+from odoo.exceptions import UserError
 from odoo.tests import tagged
 from odoo.tools import mute_logger
 
@@ -114,6 +116,12 @@ class TestDteSupplierMatch(FolioCommon):
                 "company_id": cls.company.id,
             }
         )
+        # Fixtures to accept documents without calling the SII.
+        document_model = type(cls.env["mail.message.dte.document"])
+        cls._start_class_patch(mock.patch.object(document_model, "get_dte_claim", lambda self: None))
+        cls._start_class_patch(mock.patch.object(type(cls.env["sii.dte.validar.wizard"]), "confirm", lambda self: None))
+        journal = cls.company_data["default_journal_purchase"]
+        journal.document_class_ids = [(6, 0, cls.env["sii.document_class"].search([("sii_code", "=", 33)]).ids)]
 
     @classmethod
     def _start_class_patch(cls, patcher):
@@ -426,3 +434,64 @@ class TestDteSupplierMatch(FolioCommon):
         self.assertIn("dte_match_method", arch)
         rate = self._rate(self._product("Zyxqa ficha"))
         self.assertIn(rate, self.supplier.dte_supplierinfo_ids)
+
+    # ------------------------------------------------------------------ T4 acceptance
+
+    def _search_product(self, name, code=False):
+        detail = etree.fromstring(_detail_xml(1, {"name": name, "code": code}))
+        wizard = self.env["sii.dte.upload_xml.wizard"].create({"pre_process": False})
+        document = self.env["mail.message.dte.document"].new({"partner_id": self.supplier.id})
+        return wizard._buscar_producto(document, detail, self.company)
+
+    def _accept(self, document):
+        document.with_context(dte_accept_post_choice="draft").accept_document()
+        self.assertTrue(document.move_id, document.message_ids.mapped("body"))
+        return document.move_id.invoice_line_ids.filtered(lambda line: line.display_type == "product")
+
+    def _template_count(self):
+        return self.env["product.template"].with_context(active_test=False).search_count([])
+
+    def test_several_rates_of_the_article_are_accepted(self):
+        first, second = self._product("Zyxqa primera tarifa"), self._product("Zyxqa segunda tarifa")
+        self._rate(first, product_code="DUP-1")
+        self._rate(second, product_code="DUP-1", min_qty=10)
+        self.assertIn(self._search_product("Qwzz doble", code="DUP-1"), first | second)
+
+    def test_rate_without_product_is_completed_on_acceptance(self):
+        rate = self._rate(product_name="Qwzz sin plantilla")
+        count = self._template_count()
+        product = self._search_product("Qwzz sin plantilla")
+        self.assertEqual(self._template_count(), count + 1)
+        self.assertEqual(self._rates_of(self.supplier), rate)
+        self.assertEqual(rate.product_id, product)
+
+    def test_archived_rate_product_is_still_reported(self):
+        product = self._product("Zyxqa archivado")
+        self._rate(product, product_name="Qwzz descontinuado")
+        product.product_tmpl_id.active = False
+        with self.assertRaisesRegex(UserError, "archivado"):
+            self._search_product("Qwzz descontinuado")
+
+    def test_supplier_code_alone_does_not_pick_an_internal_reference(self):
+        product = self._product("Zyxqa referencia ajena", default_code="ZZREF-99")
+        self.assertNotEqual(self._search_product("Qwzz otra cosa", code="ZZREF-99"), product)
+
+    def test_accepting_fills_the_lines_that_had_no_product(self):
+        document = self._arrive(990201, [{"name": "Qwzz empaquetadura culata"}])
+        self.assertFalse(document.invoice_line_ids.product_id)
+        product = self._product("Qwzz empaquetadura culata")
+        count = self._template_count()
+        lines = self._accept(document)
+        self.assertEqual(lines.product_id, product)
+        self.assertEqual(document.invoice_line_ids.product_id, product)
+        self.assertEqual(self._template_count(), count)
+        self.assertEqual(self._rates_of(document.partner_id).product_id, product)
+
+    def test_accepting_an_unmatched_line_still_creates_the_product(self):
+        document = self._arrive(990202, [{"name": "Qwzz articulo totalmente nuevo"}])
+        count = self._template_count()
+        lines = self._accept(document)
+        self.assertEqual(self._template_count(), count + 1)
+        rate = self._rates_of(document.partner_id)
+        self.assertEqual(len(rate), 1)
+        self.assertEqual(rate.product_id, lines.product_id)
