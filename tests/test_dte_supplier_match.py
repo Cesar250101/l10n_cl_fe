@@ -162,7 +162,7 @@ class TestDteSupplierMatch(FolioCommon):
     def test_learned_rate_by_supplier_code_comes_first(self):
         product = self._product("Zyxqa interno uno")
         self._product("Vrelko broca cobalto")
-        self._rate(product, product_code="PRV-778", product_name="Otro texto")
+        self._rate(product, product_code="PRV-778", product_name="Vrelko broca cobalto reforzada")
         self.assertMatch(self._match("Vrelko broca cobalto", code="PRV-778"), product, "learned")
 
     def test_learned_rate_by_normalized_name(self):
@@ -453,8 +453,8 @@ class TestDteSupplierMatch(FolioCommon):
 
     def test_several_rates_of_the_article_are_accepted(self):
         first, second = self._product("Zyxqa primera tarifa"), self._product("Zyxqa segunda tarifa")
-        self._rate(first, product_code="DUP-1")
-        self._rate(second, product_code="DUP-1", min_qty=10)
+        self._rate(first, product_code="DUP-1", product_name="Qwzz doble")
+        self._rate(second, product_code="DUP-1", product_name="Qwzz doble", min_qty=10)
         self.assertIn(self._search_product("Qwzz doble", code="DUP-1"), first | second)
 
     def test_rate_without_product_is_completed_on_acceptance(self):
@@ -582,3 +582,21 @@ class TestDteSupplierMatch(FolioCommon):
         with self._with_ai(client):
             self._match("Silqx vrelko incolora", use_ai=True)
         self.assertIn("size, model, colour or measure", systems[0])
+
+
+    # ------------------------------------------------------------------ review 2: generic supplier codes
+
+    def test_a_generic_supplier_code_does_not_identify_the_article(self):
+        product = self._product("Zyxqa interno codigo generico")
+        self._rate(product, product_code="001", product_name="Vrelko flete regional")
+        self.assertFalse(self._match("Qwzz bomba sumergible", code="001"))
+        self.assertMatch(self._match("VRELKO FLETE REGIONAL", code="001"), product, "learned")
+
+    def test_generic_code_lines_get_their_own_rates(self):
+        self._arrive(
+            990401,
+            [{"name": "Qwzz primera cosa", "code": "001", "price": 100}, {"name": "Qwzz otra distinta", "code": "001"}],
+        )
+        rates = self._rates_of(self._suppliers())
+        self.assertEqual(rates.mapped("product_name"), ["Qwzz primera cosa", "Qwzz otra distinta"])
+        self.assertEqual(rates.mapped("price"), [100, 1000])

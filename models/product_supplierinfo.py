@@ -2,7 +2,7 @@ import logging
 
 from odoo import api, fields, models
 
-from .dte_product_matcher import normalize_key
+from .dte_product_matcher import same_dte_article
 
 _logger = logging.getLogger(__name__)
 
@@ -14,18 +14,6 @@ DTE_MATCH_METHODS = [
     ("ai", "Inteligencia artificial"),
     ("manual", "Manual"),
 ]
-
-
-def same_dte_article(code, name, other_code, other_name):
-    """Whether two supplier descriptions name the same article: same code, or same name and no other code."""
-    code, other_code = (code or "").strip(), (other_code or "").strip()
-    if code and code == other_code:
-        return True
-    return bool(
-        normalize_key(name)
-        and normalize_key(name) == normalize_key(other_name)
-        and (not code or not other_code)
-    )
 
 
 class ProductSupplierInfo(models.Model):
@@ -54,11 +42,13 @@ class ProductSupplierInfo(models.Model):
         return result
 
     def _dte_same_article(self, code, name):
-        """Rates of this recordset for the supplier article ``code``/``name``."""
-        by_code = self.filtered(lambda rate: code and (rate.product_code or "").strip() == code)
-        return by_code or self.filtered(
-            lambda rate: same_dte_article(code, name, rate.product_code, rate.product_name)
+        """Rates of this recordset for the supplier article ``code``/``name``, the ones with the code first."""
+        same = self.filtered(
+            lambda rate: same_dte_article(
+                code, name, rate.product_code, rate.product_name or rate.product_tmpl_id.name
+            )
         )
+        return same.filtered(lambda rate: code and (rate.product_code or "").strip() == code) or same
 
     def _propagate_to_dte_lines(self):
         """Copy the product of these rates to the lines of the documents still to be accepted."""

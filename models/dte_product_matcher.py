@@ -162,6 +162,25 @@ def measures_conflict(first, second):
     return False
 
 
+def same_dte_article(code, name, other_code, other_name):
+    """Whether two supplier descriptions name the same article.
+
+    Issuers reuse generic codes on every line, so an equal code still needs compatible names.
+    """
+    code, other_code = (code or "").strip(), (other_code or "").strip()
+    if code and other_code and code != other_code:
+        return False
+    key = normalize_key(name)
+    if not key:
+        return False
+    if key == normalize_key(other_name):
+        return True
+    if not code or code != other_code:
+        return False
+    parsed, other = parse_name(name), parse_name(other_name)
+    return compatible_names(parsed, other) and similarity(parsed[0], other[0]) >= CODE_NAME_SCORE
+
+
 class ProductIndex:
     """Products that can be bought by a company, prepared once to compare many lines."""
 
@@ -279,21 +298,13 @@ class DteProductMatcher(models.AbstractModel):
 
     def _learned_product(self, rates, item, company):
         """Return ``(blocked, product)`` from the rates already known for this supplier."""
-        code = (item.get("code") or "").strip()
-        key = normalize_key(item.get("name"))
-        by_code = rates.filtered(lambda rate: code and (rate.product_code or "").strip() == code)
-        by_name = rates.filtered(
-            lambda rate: normalize_key(rate.product_name) == key
-            and (not code or not rate.product_code or rate.product_code.strip() == code)
-        )
-        for found in (by_code, by_name):
-            for rate in found:
-                product = rate.product_id or rate.product_tmpl_id.product_variant_id
-                if self._allowed(product, company):
-                    return False, self.env["product.product"].browse(product.id)
-                if not rate.product_tmpl_id and rate.dte_match_method == "manual":
-                    # The user removed the product by hand: do not guess it again.
-                    return True, False
+        for rate in rates._dte_same_article((item.get("code") or "").strip(), item.get("name")):
+            product = rate.product_id or rate.product_tmpl_id.product_variant_id
+            if self._allowed(product, company):
+                return False, self.env["product.product"].browse(product.id)
+            if not rate.product_tmpl_id and rate.dte_match_method == "manual":
+                # The user removed the product by hand: do not guess it again.
+                return True, False
         return False, False
 
     # ------------------------------------------------------------------ product index
