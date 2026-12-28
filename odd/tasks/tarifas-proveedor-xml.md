@@ -44,3 +44,8 @@ received document lines carry `product_id` before acceptance.
 Final: `TestDteSupplierMatch`, `TestUploadXmlPreDocumentNewProduct`, `TestDoCreatePreXmlFormatting` and
 `TestAcceptReplace`: 0 failed, 0 errors of 95; row counts and max ids unchanged.
 
+
+## Browser test fix (document 3744)
+
+Bare "GL"/fractions of a gallon, split words and 5+ digit codes in parentheses blocked the match (commit aee3214).
+`TestDteSupplierMatch` and related classes: 0 failed, 0 errors of 97. Document 3744 now matches product 11450.
