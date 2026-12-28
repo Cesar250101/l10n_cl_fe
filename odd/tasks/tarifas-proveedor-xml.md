@@ -9,7 +9,7 @@ received document lines carry `product_id` before acceptance.
 
 ## Tasks
 - [x] T1 Product matcher (`models/dte_product_matcher.py`) with tests.
-- [ ] T2 XML arrival: create supplier, match lines, upsert supplierinfo.
+- [x] T2 XML arrival: create supplier, match lines, upsert supplierinfo.
 - [ ] T3 Partner tab, supplierinfo match fields, manual learning.
 - [ ] T4 Acceptance uses the matcher; fix multiple/empty supplierinfo errors.
 - [ ] T5 "Match products" action on received documents; version 0.40.16.
@@ -22,3 +22,5 @@ received document lines carry `product_id` before acceptance.
 ## Evidence
 - T1: RED `KeyError: dte.product.matcher` (0 failed, 1 error); GREEN `TestDteSupplierMatch` 0 failed, 0 errors of 15;
   row counts and max ids unchanged.
+- T2: RED 7 failed, 1 error of 23; GREEN 0 failed, 0 errors of 23; row counts unchanged.
+  Credit/debit notes (56, 61) create the supplier but never touch rates.

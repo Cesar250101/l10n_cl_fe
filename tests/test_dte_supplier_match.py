@@ -1,3 +1,4 @@
+import base64
 import json
 from unittest import mock
 
@@ -5,8 +6,60 @@ import requests
 
 from odoo import sql_db
 from odoo.tests import tagged
+from odoo.tools import mute_logger
 
 from odoo.addons.l10n_cl_fe.tests.common_folio import FolioCommon
+
+
+COMPANY_RUT = "77777777-7"
+
+
+def _rut(body):
+    """RUT with its check digit, so partner validations accept it."""
+    total = sum(int(digit) * (position % 6 + 2) for position, digit in enumerate(reversed(str(body))))
+    return "%s-%s" % (body, "0123456789K0"[11 - total % 11])
+
+
+NEW_SUPPLIER_RUT = _rut(77913572)
+
+DETAIL = (
+    "<Detalle><NroLinDet>{nro}</NroLinDet>{code}<NmbItem>{name}</NmbItem>{exempt}<QtyItem>{qty}</QtyItem>"
+    "<PrcItem>{price}</PrcItem><MontoItem>{amount}</MontoItem></Detalle>"
+)
+
+
+def _detail_xml(nro, line):
+    code = ""
+    if line.get("code"):
+        code = "<CdgItem><TpoCodigo>INT1</TpoCodigo><VlrCodigo>%s</VlrCodigo></CdgItem>" % line["code"]
+    qty, price = line.get("qty", 1), line.get("price", 1000)
+    return DETAIL.format(
+        nro=nro, code=code, name=line["name"], exempt="", qty=qty, price=price, amount=int(qty * price)
+    )
+
+
+def _dte_xml(folio, lines, rut=NEW_SUPPLIER_RUT, sii_code=33, gross=False, emitter=None):
+    if emitter is None:
+        emitter = (
+            "<RznSoc>Importadora Zumbra SpA</RznSoc><GiroEmis>Ferreteria</GiroEmis>"
+            "<DirOrigen>Calle 1</DirOrigen><CmnaOrigen>Santiago</CmnaOrigen>"
+        )
+    return (
+        '<DTE version="1.0"><Documento ID="T{code}F{folio}"><Encabezado>'
+        "<IdDoc><TipoDTE>{code}</TipoDTE><Folio>{folio}</Folio><FchEmis>2026-12-05</FchEmis>{gross}</IdDoc>"
+        "<Emisor><RUTEmisor>{rut}</RUTEmisor>{emitter}</Emisor>"
+        "<Receptor><RUTRecep>{company}</RUTRecep><RznSocRecep>Empresa Prueba</RznSocRecep></Receptor>"
+        "<Totales><MntNeto>1000</MntNeto><TasaIVA>19</TasaIVA><IVA>190</IVA><MntTotal>1190</MntTotal></Totales>"
+        "</Encabezado>{details}</Documento></DTE>"
+    ).format(
+        code=sii_code,
+        folio=folio,
+        gross="<MntBruto>1</MntBruto>" if gross else "",
+        rut=rut,
+        emitter=emitter,
+        company=COMPANY_RUT,
+        details="".join(_detail_xml(nro, line) for nro, line in enumerate(lines, start=1)),
+    )
 
 
 def _no_commit(self):
@@ -199,3 +252,121 @@ class TestDteSupplierMatch(FolioCommon):
         self.assertEqual(results, [False, False])
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(len(json.loads(client.calls[0])["lines"]), 2)
+
+    # ------------------------------------------------------------------ T2 XML arrival
+
+    def _arrive(self, folio, lines, **kwargs):
+        xml = _dte_xml(folio, lines, **kwargs)
+        wizard = self.env["sii.dte.upload_xml.wizard"].create(
+            {
+                "xml_file": base64.b64encode(xml.encode("ISO-8859-1")),
+                "filename": "zz_calce_%s.xml" % folio,
+                "pre_process": True,
+            }
+        )
+        ids = wizard.confirm(ret=True)
+        document = self.env["mail.message.dte.document"].browse(ids)
+        self.assertEqual(len(document), 1)
+        self.assertEqual(document.company_id, self.company)
+        return document
+
+    def _suppliers(self, rut=NEW_SUPPLIER_RUT):
+        return self.env["res.partner"].search([("vat", "=", "CL" + rut.replace("-", ""))])
+
+    def _rates_of(self, partner):
+        return self.env["product.supplierinfo"].search([("partner_id", "=", partner.id)], order="id")
+
+    def test_arrival_creates_supplier_matches_lines_and_fills_rates(self):
+        product = self._product("Vrelko abrazadera zincada 25 mm")
+        products_before = self.env["product.template"].with_context(active_test=False).search_count([])
+        document = self._arrive(
+            990001,
+            [
+                {"name": "VRELKO ABRAZADERA ZINCADA 25MM", "code": "AB-25", "price": 150, "qty": 4},
+                {"name": "Qwzz repuesto inexistente", "price": 700},
+            ],
+        )
+        partner = self._suppliers()
+        self.assertEqual(len(partner), 1)
+        self.assertEqual(partner.name, "Importadora Zumbra SpA")
+        self.assertEqual(partner.company_id, self.company)
+        self.assertEqual(document.partner_id, partner)
+        matched, unmatched = document.invoice_line_ids.sorted("sequence")
+        self.assertEqual(matched.product_id, product)
+        self.assertEqual(matched.dte_match_method, "name")
+        self.assertEqual(matched.dte_item_name, "VRELKO ABRAZADERA ZINCADA 25MM")
+        self.assertEqual(matched.dte_item_code, "AB-25")
+        self.assertFalse(unmatched.product_id)
+        self.assertEqual(unmatched.new_product, "Qwzz repuesto inexistente")
+        self.assertEqual(
+            self.env["product.template"].with_context(active_test=False).search_count([]), products_before
+        )
+        first, second = self._rates_of(partner)
+        self.assertEqual((first.product_id, first.product_tmpl_id), (product, product.product_tmpl_id))
+        self.assertEqual((first.product_name, first.product_code), ("VRELKO ABRAZADERA ZINCADA 25MM", "AB-25"))
+        self.assertEqual((first.price, first.currency_id), (150, self.company.currency_id))
+        self.assertEqual((first.company_id, first.dte_match_method), (self.company, "name"))
+        self.assertFalse(second.product_tmpl_id)
+        self.assertFalse(second.dte_match_method)
+        self.assertEqual((second.product_name, second.price), ("Qwzz repuesto inexistente", 700))
+
+    def test_arrival_reuses_the_existing_contact(self):
+        rut = _rut(7913572)
+        existing = self.env["res.partner"].create(
+            {"name": "Contacto previo", "vat": "CL0" + rut.replace("-", ""), "company_id": False}
+        )
+        count = self.env["res.partner"].search_count([])
+        document = self._arrive(990002, [{"name": "Qwzz cosa uno"}], rut=rut)
+        self.assertEqual(document.partner_id, existing)
+        self.assertEqual(self.env["res.partner"].search_count([]), count)
+
+    def test_next_xml_updates_the_rate_without_replacing_its_product(self):
+        product = self._product("Vrelko bisagra bronce")
+        other = self._product("Zyxqa elegido por el usuario")
+        self._arrive(990003, [{"name": "Vrelko bisagra bronce", "code": "BB-1", "price": 100}])
+        rate = self._rates_of(self._suppliers())
+        self.assertEqual(rate.product_id, product)
+        rate.write({"product_id": other.id, "product_tmpl_id": other.product_tmpl_id.id})
+        document = self._arrive(990004, [{"name": "Vrelko bisagra bronce", "code": "BB-1", "price": 130}])
+        self.assertEqual(self._rates_of(self._suppliers()), rate)
+        self.assertEqual((rate.price, rate.product_id), (130, other))
+        self.assertEqual(document.invoice_line_ids.product_id, other)
+        self.assertEqual(document.invoice_line_ids.dte_match_method, "learned")
+
+    def test_arrival_tolerates_missing_emitter_nodes(self):
+        document = self._arrive(
+            990005, [{"name": "Qwzz cosa dos"}], emitter="<RznSocEmisor>Zumbra sin giro</RznSocEmisor>"
+        )
+        self.assertEqual(document.partner_id.name, "Zumbra sin giro")
+
+    def test_gross_prices_are_stored_net(self):
+        self._arrive(990006, [{"name": "Qwzz cosa bruta", "price": 1190}], gross=True)
+        self.assertAlmostEqual(self._rates_of(self._suppliers()).price, 1000, places=2)
+
+    def test_credit_notes_do_not_touch_the_rates(self):
+        document = self._arrive(990007, [{"name": "Qwzz ajuste"}], sii_code=61)
+        self.assertTrue(document.partner_id)
+        self.assertFalse(self._rates_of(document.partner_id))
+
+    def test_rate_failure_does_not_block_the_document(self):
+        document_model = type(self.env["mail.message.dte.document"])
+        matcher_model = type(self.env["dte.product.matcher"])
+
+        def boom(*args, **kwargs):
+            raise ValueError("boom")
+
+        with mock.patch.object(document_model, "_upsert_supplierinfo", boom), mock.patch.object(
+            matcher_model, "match_items", boom
+        ), mute_logger("odoo.addons.l10n_cl_fe.wizard.upload_xml"):
+            document = self._arrive(990008, [{"name": "Qwzz cosa tres"}])
+        self.assertEqual(len(document.invoice_line_ids), 1)
+        self.assertTrue(document.xml)
+
+    def test_arrival_asks_the_ai_once_for_the_document(self):
+        product = self._product("Vrelko sellante silqxado transparente")
+        client = FakeAiClient(lambda payload: {"matches": [{"line": 0, "product_id": product.id}]})
+        with self._with_ai(client):
+            document = self._arrive(990009, [{"name": "Silqx vrelko incolora"}])
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(document.invoice_line_ids.product_id, product)
+        self.assertEqual(document.invoice_line_ids.dte_match_method, "ai")

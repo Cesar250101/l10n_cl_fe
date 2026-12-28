@@ -198,6 +198,31 @@ class DteProductMatcher(models.AbstractModel):
                 results[position] = result
         return results
 
+    @api.model
+    def xml_item(self, line, gross_rate=0.0):
+        """Data of a ``Detalle`` node. ``gross_rate`` is the VAT rate included in its prices, if any."""
+        code = barcode = False
+        for node in line.findall("CdgItem"):
+            value = (node.findtext("VlrCodigo") or "").strip()
+            if not value:
+                continue
+            code = value
+            if node.findtext("TpoCodigo") == "ean13":
+                barcode = value
+        price = line.findtext("PrcItem")
+        if price is None:
+            price = float(line.findtext("MontoItem") or 0) / (float(line.findtext("QtyItem") or 1) or 1)
+        price = float(price)
+        if gross_rate and line.find("IndExe") is None:
+            price /= 1 + gross_rate / 100.0
+        return {
+            "nro": line.findtext("NroLinDet"),
+            "name": (line.findtext("NmbItem") or "").strip(),
+            "code": code,
+            "barcode": barcode,
+            "price": price,
+        }
+
     # ------------------------------------------------------------------ learned supplier rates
 
     def _supplier_rates(self, partners, company):

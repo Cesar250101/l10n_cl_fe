@@ -11,6 +11,8 @@ from odoo.tools.misc import format_datetime, formatLang
 from odoo.tools.safe_eval import safe_eval
 from odoo.tools.translate import _
 
+from .dte_product_matcher import normalize_key
+from .product_supplierinfo import DTE_MATCH_METHODS
 from .supabase_dte import SupabaseDteClient, SupabaseDteError
 
 
@@ -267,6 +269,81 @@ class ProcessMailsDocument(models.Model):
                 line.purchase_line_id = lines[(i-1)]._origin.id
             else:
                 line.purchase_line_id = False
+
+    # ------------------------------------------------------------------
+    # Supplier rates learned from the XML
+    # ------------------------------------------------------------------
+
+    def _dte_line(self, item):
+        """Document line of a ``Detalle`` node (the additional tax lines share sequence numbers)."""
+        self.ensure_one()
+        lines = self.invoice_line_ids.filtered(
+            lambda line: line.sequence == int(item["nro"] or 0)
+            and not (line.name or "").startswith("MontoImpuesto ")
+        )
+        return (lines.filtered(lambda line: line.dte_item_name == item["name"]) or lines)[:1]
+
+    def _upsert_supplierinfo(self, documento):
+        """Create or complete the supplier rates of the XML lines. A product already set is never replaced."""
+        self.ensure_one()
+        partner = self.partner_id.commercial_partner_id
+        company = self.company_id
+        # Credit and debit notes describe adjustments, not the price of an article.
+        if not partner or not company or self.document_class_id.sii_code in (56, 61):
+            return
+        matcher = self.env["dte.product.matcher"]
+        gross_rate = 0.0
+        if documento.find("Encabezado//MntBruto") is not None:
+            gross_rate = float(documento.findtext("Encabezado/Totales/TasaIVA") or 19)
+        model = self.env["product.supplierinfo"].sudo().with_context(dte_auto_match=True)
+        rates = model.search(
+            [("partner_id", "=", partner.id), ("company_id", "in", [False, company.id])], order="id desc"
+        )
+        for node in documento.findall("Detalle"):
+            item = matcher.xml_item(node, gross_rate)
+            if not item["name"]:
+                continue
+            code, key = item["code"], normalize_key(item["name"])
+            found = rates.filtered(lambda rate: code and (rate.product_code or "").strip() == code)
+            found = found or rates.filtered(
+                lambda rate: normalize_key(rate.product_name) == key
+                and (not code or not rate.product_code or rate.product_code.strip() == code)
+            )
+            line = self._dte_line(item)
+            product = line.product_id
+            match = {
+                "product_id": product.id,
+                "product_tmpl_id": product.product_tmpl_id.id,
+                "dte_match_method": line.dte_match_method,
+                "dte_match_score": line.dte_match_score,
+            }
+            if not found:
+                values = {
+                    "partner_id": partner.id,
+                    "company_id": company.id,
+                    "product_name": item["name"],
+                    "product_code": code,
+                    "price": item["price"],
+                    "currency_id": company.currency_id.id,
+                }
+                if product:
+                    values.update(match)
+                rates |= model.create(values)
+                continue
+            rate = found.sorted(lambda r: (not r.product_tmpl_id, r.min_qty))[:1]
+            values = {}
+            # Rates with a minimum quantity are negotiated tiers: keep their price.
+            if not rate.min_qty:
+                values.update(price=item["price"], currency_id=company.currency_id.id)
+            if not rate.product_name:
+                values["product_name"] = item["name"]
+            if code and not rate.product_code:
+                values["product_code"] = code
+            if product and not rate.product_tmpl_id and rate.dte_match_method != "manual":
+                values.update(match)
+            elif product and not rate.product_id and rate.product_tmpl_id == product.product_tmpl_id:
+                values["product_id"] = product.id
+            rate.write(values)
 
     def _emisor(self, company_id):
         Emisor = {}
@@ -787,6 +864,10 @@ class ProcessMailsDocumentLines(models.Model):
     _order = "sequence, id"
 
     name = fields.Char(string="Nombre en xml")
+    dte_item_name = fields.Char(string="Nombre del proveedor", readonly=True,)
+    dte_item_code = fields.Char(string="Código del proveedor", readonly=True,)
+    dte_match_method = fields.Selection(DTE_MATCH_METHODS, string="Origen del calce", readonly=True,)
+    dte_match_score = fields.Float(string="Puntaje del calce", digits=(3, 2), readonly=True,)
     document_id = fields.Many2one("mail.message.dte.document", string="Documento", ondelete="cascade",)
     sequence = fields.Integer(string="Número de línea", default=1)
     product_id = fields.Many2one("product.product", string="Producto",)

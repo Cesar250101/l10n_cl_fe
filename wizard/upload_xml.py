@@ -199,20 +199,54 @@ class UploadXMLWizard(models.TransientModel):
                     send_mail = self.env["mail.mail"].sudo().create(values)
                     send_mail.send()
 
+    def _find_supplier(self, rut, company, any_company=False):
+        """Existing contact of an issuer RUT: of the company, else global, else (``any_company``) of any one."""
+        vat = self.format_rut(rut)
+        vats = [vat]
+        digits = rut.replace("-", "").upper()
+        if len(digits) > 1:
+            vats += self.env["sii.rcv.purchase.wizard"]._vat_variants(digits[:-1].lstrip("0"), digits[-1])
+        domain = [("active", "=", True), ("parent_id", "=", False), ("vat", "in", vats)]
+        partners = self.env["res.partner"].sudo() if any_company else self.env["res.partner"]
+        found = partners.search(domain + [("company_id", "=", company.id)], limit=1)
+        if not found:
+            found = partners.search(domain + [("company_id", "=", False)], limit=1)
+        if not found and any_company:
+            found = partners.search(domain, limit=1)
+        return self.env["res.partner"].browse(found.id)
+
+    def _ensure_supplier(self, emisor, company):
+        """Supplier of a received document, created from the XML emitter when it does not exist.
+
+        Never raises: a supplier that cannot be created must not prevent registering the document.
+        """
+        partners = self.env["res.partner"]
+        try:
+            with self.env.cr.savepoint():
+                rut = emisor.findtext("RUTEmisor")
+                found = self._find_supplier(rut, company, any_company=True)
+                if found:
+                    return found
+                values = self.with_context(dte_create_supplier=True)._get_data_partner(emisor)
+                if not values:
+                    return partners
+                values["company_id"] = company.id
+                return partners.browse(partners.sudo().with_company(company).create(values).id)
+        except Exception:
+            _logger.warning("The supplier of a received DTE could not be created", exc_info=True)
+            return partners
+
     def _get_data_partner(self, data):
-        if self.pre_process and self.type == "compras":
+        # While staging a received document the supplier is only created when explicitly requested.
+        if self.pre_process and self.type == "compras" and not self.env.context.get("dte_create_supplier"):
             return False
         type = "Emis"
         if self.type == "ventas":
             type = "Recep"
             if data.find("RUT%s" % type).text in [False, "66666666-6", "00000000-0"]:
                 return self.env.ref("l10n_cl_fe.par_cfa")
-        el = data.find("Giro%s" % type)
-        if el is None:
-            giro = "Boleta"
-        else:
-            giro = el.text
-        giro_id = self.env["sii.activity.description"].search([("name", "=", giro)])
+        giro = data.findtext("Giro%s" % type) or "Boleta"
+        giro_id = self.env["sii.activity.description"].search([("name", "=", giro)], limit=1)
         if not giro_id:
             giro_id = self.env["sii.activity.description"].create({"name": giro,})
         type = "Emisor"
@@ -224,11 +258,16 @@ class UploadXMLWizard(models.TransientModel):
             rut_path = "RUTRecep"
         rut = self.format_rut(data.find(rut_path).text)
         name = (
-            (data.find("RznSoc").text or data.find("RznSocEmisor").text)
+            (data.findtext("RznSoc") or data.findtext("RznSocEmisor"))
             if self.type == "compras"
-            else data.find("RznSocRecep").text
+            else data.findtext("RznSocRecep")
         )
-        city_id = self.env["res.city"].search([("name", "=", data.find("Cmna%s" % dest).text.title())],limit=1)
+        if not name:
+            return False
+        comuna = data.findtext("Cmna%s" % dest)
+        city_id = self.env["res.city"]
+        if comuna:
+            city_id = city_id.search([("name", "=", comuna.title())], limit=1)
         ciudad = data.find("Ciudad%s" % dest)
         partner = {
             "name": name,
@@ -237,25 +276,17 @@ class UploadXMLWizard(models.TransientModel):
             "document_type_id": self.env.ref("l10n_cl_fe.dt_RUT").id,
             "responsability_id": self.env.ref("l10n_cl_fe.res_IVARI").id,
             "document_number": data.find(rut_path).text,
-            "street": data.find("Dir%s" % dest).text,
+            "street": data.findtext("Dir%s" % dest) or False,
             "city": ciudad.text if ciudad is not None else city_id.name,
             "company_type": "company",
             "city_id": city_id.id,
             "country_id": self.env.ref('base.cl').id,
             "es_mipyme": False,
         }
-        if data.find("CorreoEmisor") is not None or data.find("CorreoRecep") is not None:
-            partner.update(
-                {
-                    "email": data.find("CorreoEmisor").text
-                    if self.type == "compras"
-                    else data.find("CorreoRecep").text,
-                    "dte_email": data.find("CorreoEmisor").text
-                    if self.type == "compras"
-                    else data.find("CorreoRecep").text,
-                }
-            )
-            if '@sii.cl' in partner['dte_email'].lower():
+        email = data.findtext("CorreoEmisor" if self.type == "compras" else "CorreoRecep")
+        if email:
+            partner.update({"email": email, "dte_email": email})
+            if '@sii.cl' in email.lower():
                 del partner['dte_email']
                 partner['es_mipyme'] = True
         return partner
@@ -455,7 +486,7 @@ class UploadXMLWizard(models.TransientModel):
         return self.env['purchase.order.line']
 
     def _prepare_line(self, line, document_id, move_type, company_id, fpos_id,
-                      price_included=False, exenta=False, document=False):
+                      price_included=False, exenta=False, document=False, matches=None):
         line_id = self.env["mail.message.dte.document.line"]
         if document_id:
             line_id = self.env["mail.message.dte.document.line"].search(
@@ -466,9 +497,16 @@ class UploadXMLWizard(models.TransientModel):
             )
         refund = move_type in ['out_refund', 'in_refund']
         data = {}
-        product_id = line_id.product_id or self._buscar_producto(
-                                        document_id, line, company_id,
-                                        price_included, exenta, refund)
+        match = matches.get(line.findtext("NroLinDet")) if matches else None
+        if line_id.product_id:
+            product_id = line_id.product_id
+        elif match:
+            product_id = match["product"]
+        elif matches is not None:
+            # Staging a received document: a line without match stays without product.
+            product_id = line.findtext("NmbItem") or ""
+        else:
+            product_id = self._buscar_producto(document_id, line, company_id, price_included, exenta, refund)
         uom_id = False
         for p in product_id:
             if not isinstance(p, str):
@@ -500,6 +538,10 @@ class UploadXMLWizard(models.TransientModel):
             data.update(
                 {"new_product": new_product, "product_description": DscItem.text if DscItem is not None else "",}
             )
+            item = self.env["dte.product.matcher"].xml_item(line)
+            data.update({"dte_item_name": item["name"], "dte_item_code": item["code"]})
+            if match:
+                data.update({"dte_match_method": match["method"], "dte_match_score": match["score"]})
         amount = 0
         sii_code = 0
         tax_ids = self.env["account.tax"]
@@ -642,15 +684,12 @@ class UploadXMLWizard(models.TransientModel):
         Emisor = Encabezado.find(type)
         RUT = Emisor.find(rut_path).text
         invoice = {}
-        partner_id = self.env["res.partner"].search(
-            [("active", "=", True), 
-             ("parent_id", "=", False), 
-             ("vat", "=", self.format_rut(RUT)),
-             ("company_id", "=", company_id.id)],
-            limit=1,
-        )
-        if not partner_id:
-            partner_id = self._create_partner(Encabezado.find("%s" % type))
+        if document and self.type == "compras":
+            partner_id = self._ensure_supplier(Emisor, company_id)
+        else:
+            partner_id = self._find_supplier(RUT, company_id)
+            if not partner_id:
+                partner_id = self._create_partner(Encabezado.find("%s" % type))
         if not document:
             invoice["move_type"] = "in_invoice"
             if self.type == "ventas":
@@ -737,16 +776,32 @@ class UploadXMLWizard(models.TransientModel):
             )
         return journal_id
 
-    def _get_invoice_lines(self, documento, document_id, move_type, fpos, price_included, company_id, document=False):
+    def _match_xml_lines(self, documento, partner, company_id):
+        """Products of the lines of a document being staged, by line number. ``None`` if matching failed."""
+        matcher = self.env["dte.product.matcher"]
+        try:
+            with self.env.cr.savepoint():
+                items = [matcher.xml_item(line) for line in documento.findall("Detalle")]
+                results = matcher.match_items(items, partner, company_id, use_ai=bool(partner))
+                return {item["nro"]: result for item, result in zip(items, results) if result}
+        except Exception:
+            _logger.warning("The lines of a received DTE could not be matched", exc_info=True)
+            return None
+
+    def _get_invoice_lines(self, documento, document_id, move_type, fpos, price_included, company_id, document=False,
+                           partner=None):
         dc = self.env["sii.document_class"].search([
             ('sii_code', '=', documento.find("Encabezado/IdDoc/TipoDTE").text)
             ])
         exenta = dc.es_factura_exenta() or dc.es_boleta_exenta()
         lines = []
+        matches = None
+        if document and self.type == "compras":
+            matches = self._match_xml_lines(documento, partner or self.env["res.partner"], company_id)
         for line in documento.findall("Detalle"):
             new_line = self._prepare_line(line, document_id, move_type,
                                         company_id, fpos, price_included,
-                                        exenta, document)
+                                        exenta, document, matches)
             if new_line:
                 lines.append(new_line)
         return lines
@@ -763,7 +818,8 @@ class UploadXMLWizard(models.TransientModel):
             self._get_invoice_lines(
                 documento, document_id,
                 data.get("move_type", False), data.get("fiscal_position", False),
-                price_included, company_id, document
+                price_included, company_id, document,
+                self.env["res.partner"].browse(data["partner_id"] or []),
             )
         )
         product_id = (
@@ -901,7 +957,14 @@ class UploadXMLWizard(models.TransientModel):
         data.update(
             {"dte_id": self.dte_id.id,}
         )
-        return self.env["mail.message.dte.document"].with_context(no_map_po_lines=True).create(data)
+        pre = self.env["mail.message.dte.document"].with_context(no_map_po_lines=True).create(data)
+        if self.type == "compras":
+            try:
+                with self.env.cr.savepoint():
+                    pre._upsert_supplierinfo(documento)
+            except Exception:
+                _logger.warning("The supplier rates of a received DTE could not be updated", exc_info=True)
+        return pre
 
     def _get_dtes(self):
         xml = self._read_xml("etree")
