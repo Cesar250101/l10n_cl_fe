@@ -374,6 +374,7 @@ class ProcessMailsDocument(models.Model):
         gross_rate = 0.0
         if documento.find("Encabezado//MntBruto") is not None:
             gross_rate = float(documento.findtext("Encabezado/Totales/TasaIVA") or 19)
+        date = fields.Date.to_date(documento.findtext("Encabezado/IdDoc/FchEmis") or False) or self.date
         model = self.env["product.supplierinfo"].sudo().with_context(dte_auto_match=True)
         rates = model.search(
             [("partner_id", "=", partner.id), ("company_id", "in", [False, company.id])], order="id desc"
@@ -400,16 +401,19 @@ class ProcessMailsDocument(models.Model):
                     "product_code": code,
                     "price": item["price"],
                     "currency_id": company.currency_id.id,
+                    "dte_price_date": date,
                 }
                 if product:
                     values.update(match)
                 rates |= model.create(values)
                 continue
-            rate = found.sorted(lambda r: (not r.product_tmpl_id, r.min_qty))[:1]
+            rate = found.sorted(
+                lambda r: (r.company_id != company, bool(r.date_start or r.date_end), bool(r.min_qty),
+                           not r.product_tmpl_id)
+            )[:1]
             values = {}
-            # Rates with a minimum quantity are negotiated tiers: keep their price.
-            if not rate.min_qty:
-                values.update(price=item["price"], currency_id=company.currency_id.id)
+            if rate._dte_takes_price(company, date):
+                values.update(price=item["price"], dte_price_date=date)
             if not rate.product_name:
                 values["product_name"] = item["name"]
             if code and not rate.product_code:
@@ -1043,6 +1047,7 @@ class ProcessMailsDocumentLines(models.Model):
                         product_code=code or False,
                         price=line.price_unit,
                         currency_id=company.currency_id.id,
+                        dte_price_date=document.date,
                     )
                 )
             rates._propagate_to_dte_lines()

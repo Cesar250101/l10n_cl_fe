@@ -624,3 +624,43 @@ class TestDteSupplierMatch(FolioCommon):
         document.invoice_line_ids.product_id = False
         self.assertEqual((rate.product_id, rate.dte_match_method), (product, "name"))
         self.assertEqual(document.invoice_line_ids.dte_match_method, "manual")
+
+
+    # ------------------------------------------------------------------ review 4: price updates
+
+    def test_price_updates_only_the_plain_company_rate(self):
+        document = self._arrive(990601, [{"name": "Qwzz manometro", "price": 100}])
+        partner = document.partner_id
+        rate = self._rates_of(partner)
+        self.assertEqual(str(rate.dte_price_date), "2026-12-05")
+        usd = self.env.ref("base.USD")
+        usd.active = True
+        common = {"partner_id": partner.id, "product_name": "Qwzz manometro", "price": 1}
+        others = (
+            self._rate(company_id=False, **common)
+            | self._rate(min_qty=10, **common)
+            | self._rate(date_end="2027-12-31", **common)
+        )
+        self._arrive(990602, [{"name": "Qwzz manometro", "price": 130}])
+        self.assertEqual(rate.price, 130)
+        self.assertEqual(others.mapped("price"), [1, 1, 1])
+        rate.currency_id = usd
+        self._arrive(990603, [{"name": "Qwzz manometro", "price": 150}])
+        self.assertEqual((rate.price, rate.currency_id), (130, usd))
+
+    def test_a_global_rate_keeps_its_price(self):
+        document = self._arrive(990604, [{"name": "Qwzz otra cosa"}])
+        partner = document.partner_id
+        self._rates_of(partner).unlink()
+        rate = self._rate(company_id=False, partner_id=partner.id, product_name="Qwzz presostato", price=1)
+        self._arrive(990605, [{"name": "Qwzz presostato", "price": 130}])
+        self.assertEqual((self._rates_of(partner), rate.price), (rate, 1))
+
+    def test_an_older_document_does_not_change_the_price(self):
+        document = self._arrive(990606, [{"name": "Qwzz termostato", "price": 200}])
+        rate = self._rates_of(document.partner_id)
+        xml = _dte_xml(990607, [{"name": "Qwzz termostato", "price": 90}]).replace("2026-12-05", "2026-01-15")
+        self.env["sii.dte.upload_xml.wizard"].create(
+            {"xml_file": base64.b64encode(xml.encode("ISO-8859-1")), "filename": "zz_calce_990607.xml"}
+        ).confirm(ret=True)
+        self.assertEqual((rate.price, str(rate.dte_price_date)), (200, "2026-12-05"))

@@ -472,6 +472,7 @@ class UploadXMLWizard(models.TransientModel):
             product_name=name,
             product_code=code,
             price=self.env["dte.product.matcher"].xml_item(line, 19 if gross else 0)["price"],
+            dte_price_date=self.document_id.date,
         )
         self.env["product.supplierinfo"].create(values)
 

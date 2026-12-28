@@ -21,6 +21,23 @@ class ProductSupplierInfo(models.Model):
 
     dte_match_method = fields.Selection(DTE_MATCH_METHODS, string="Origen del calce", readonly=True, copy=False)
     dte_match_score = fields.Float(string="Puntaje del calce", digits=(3, 2), readonly=True, copy=False)
+    dte_price_date = fields.Date(string="Fecha del precio (DTE)", readonly=True, copy=False)
+
+    def _dte_takes_price(self, company, date):
+        """Whether the price of a DTE of ``company`` issued on ``date`` may replace the price of this rate.
+
+        Only the plain rate of that company: shared rates, quantity tiers, dated rates and other currencies
+        are negotiated by hand, and an older document never wins over a newer one.
+        """
+        self.ensure_one()
+        return bool(
+            self.company_id == company
+            and not self.min_qty
+            and not self.date_start
+            and not self.date_end
+            and self.currency_id == company.currency_id
+            and (not self.dte_price_date or (date and date >= self.dte_price_date))
+        )
 
     @api.onchange("product_id")
     def _onchange_dte_product_id(self):
