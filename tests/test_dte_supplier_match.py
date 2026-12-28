@@ -209,6 +209,23 @@ class TestDteSupplierMatch(FolioCommon):
         product = self._product("Vrelko esmalte sintetico rojo 0.25 gal")
         self.assertMatch(self._match("Vrelko esmalte sintetico rojo 1/4 GL"), product, "name")
 
+    def test_a_pack_is_not_matched_to_the_single_unit(self):
+        unit = self._product("Vrelko refrigerante verde 4 L", default_code="ZZPACK-1")
+        client = FakeAiClient(lambda payload: {"matches": [{"line": 0, "product_id": unit.id}]})
+        with self._with_ai(client):
+            self.assertFalse(self._match("Vrelko refrigerante verde 6X4L", code="ZZPACK-1", use_ai=True))
+        self.assertFalse(client.calls, "a product of another quantity is not even offered to the AI")
+        self._product("Vrelko pino aroma frutilla")
+        self.assertFalse(self._match("Vrelko pino aroma frutilla 24 UN"))
+
+    def test_a_pack_matches_the_product_of_the_same_pack(self):
+        product = self._product("Vrelko pino aroma vainilla 24 unidades")
+        self.assertMatch(self._match("Vrelko pino aroma vainilla 24 UN"), product, "name")
+
+    def test_dimensions_are_not_packs(self):
+        product = self._product("Vrelko pastelon liso 40x40")
+        self.assertMatch(self._match("VRELKO PASTELON LISO 40 X 40"), product, "name")
+
     def test_ambiguous_names_are_not_accepted(self):
         self._product("Vrelko codo sanitario gris")
         self._product("Vrelko codo sanitario gris")

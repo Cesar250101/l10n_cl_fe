@@ -54,3 +54,8 @@ Bare "GL"/fractions of a gallon, split words and 5+ digit codes in parentheses b
 
 User request: provider, model and API key under Contabilidad > Configuracion. Own models `dte.ai.config` and
 `dte.ai.model`; the matcher no longer reads the asistente_sac_rag settings. 0 failed, 0 errors of 105.
+
+## Packs are not matched automatically
+
+A line with a count of units (6X4L, 24 UN, PACK 12) is only matched by name, code or AI to a product stating the
+same count. Learned rates and barcodes are not affected. 0 failed, 0 errors of 108.

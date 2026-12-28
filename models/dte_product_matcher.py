@@ -59,6 +59,17 @@ MEASURE_RE = re.compile(
 # Paint is sold by the gallon: "1/4 GL" is a quarter and a bare "GL" is one gallon.
 GALLON_FRACTION_RE = re.compile(r"(?<![\d.,/])([1-9])\s*/\s*([1-9]\d?)(?=\s*(?:gal|gl|galon|galones)(?![a-z]))")
 BARE_GALLON_RE = re.compile(r"(\d\s*)?(?<![a-z])(?:gal|gl|galon)(?![a-z])")
+# A count of units in one line of the invoice: 6X4L, 24 UN, PACK 12, 350cc x 6. Dimensions are not packs.
+_CONTENT = r"(?:ml|cc|cl|l|lt|lts|litros?|g|gr|grs|kg|kgs|kilos?|gl|gal)(?![a-z])"
+PACK_RES = tuple(
+    re.compile(pattern)
+    for pattern in (
+        r"(?<![\d.,/])(\d{1,4})\s*[x*]\s*\d+(?:[.,]\d+)?\s*" + _CONTENT,
+        r"(?<![\d.,/])(\d{1,4})\s*(?:u|un|und|unds|uni|unid|unids|unidad|unidades)(?![a-z])",
+        r"(?<![a-z])(?:pack|display)\s*(?:de|x)?\s*(\d{1,4})(?![\d.,x*])",
+        r"\d\s*" + _CONTENT + r"\s*[x*]\s*(\d{1,4})(?![\d.,]|\s*[a-z])",
+    )
+)
 STOPWORDS = {"de", "del", "la", "las", "el", "los", "con", "para", "por", "en", "x", "y", "un", "und", "uni", "unid"}
 SIZE_WORDS = {"chico", "chica", "pequeno", "pequena", "mediano", "mediana", "medium", "grande", "large", "small"}
 # Chilean thousands separator: 1.000 is one thousand (0.500 stays a decimal).
@@ -68,6 +79,12 @@ THOUSANDS_RE = re.compile(r"(?<![\d.,])[1-9]\d{0,2}(?:\.\d{3})+(?![\d.])")
 def _ascii(text):
     decomposed = unicodedata.normalize("NFKD", text or "")
     return "".join(char for char in decomposed if not unicodedata.combining(char)).lower()
+
+
+def pack_counts(text):
+    """Quantities of units that a name says come together; one unit is not a pack."""
+    text = _ascii(text)
+    return {int(count) for pattern in PACK_RES for count in pattern.findall(text) if int(count) > 1}
 
 
 def normalize_key(text):
@@ -398,18 +415,24 @@ class DteProductMatcher(models.AbstractModel):
         product_model = self.env["product.product"]
         parsed = parse_name(item.get("name"))
         tokens, measures = parsed
+        pack = pack_counts(item.get("name"))
         barcode = (item.get("barcode") or "").strip()
         found = index.by_barcode.get(barcode) if barcode else None
         if found:
             return {"product": product_model.browse(found[0]), "method": "barcode", "score": 1.0}, []
         code = (item.get("code") or "").strip().lower()
         for product_id in index.by_code.get(code, []) if code else []:
+            if pack_counts(index.entries[product_id][0]) != pack:
+                continue
             compatible, score, _measures = self._score(parsed, index, supplier_products, product_id)
             if compatible and score >= CODE_NAME_SCORE:
                 return {"product": product_model.browse(product_id), "method": "code", "score": score}, []
 
         scored = []
         for product_id in index.candidates(tokens):
+            # A box of 24 must not be taken as one unit: quantity and cost would be wrong.
+            if pack_counts(index.entries[product_id][0]) != pack:
+                continue
             compatible, score, product_measures = self._score(parsed, index, supplier_products, product_id)
             if score < CANDIDATE_SCORE or measures_conflict(measures, product_measures):
                 continue
