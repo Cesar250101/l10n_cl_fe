@@ -31,3 +31,16 @@ received document lines carry `product_id` before acceptance.
 - T5: RED 3 errors of 38; final run of `TestDteSupplierMatch`, `TestUploadXmlPreDocumentNewProduct`,
   `TestDoCreatePreXmlFormatting` and `TestAcceptReplace`: 0 failed, 0 errors of 78; row counts and max ids unchanged.
 - Pending: browser check on document 3744 after restarting the debugger (schema already upgraded on `clicksale`).
+
+## Review fixes (7 findings)
+1. Names differing in size, model, measure or dimension order are never accepted by similarity.
+2. A supplier code identifies an article only with a compatible name.
+3. A line correction touches only the exact plain company rate; clearing a line keeps the rates.
+4. Prices update only on the plain company rate, same currency, from documents not older (`dte_price_date`).
+5. One supplier lookup for staging and acceptance; other companies' contacts are shared or not used.
+6. No AI on acceptance or replacement; "Calzar productos" uses it on at most 10 documents / 60 s.
+7. The partner tab is read-only except for purchase managers and system administrators.
+
+Final: `TestDteSupplierMatch`, `TestUploadXmlPreDocumentNewProduct`, `TestDoCreatePreXmlFormatting` and
+`TestAcceptReplace`: 0 failed, 0 errors of 95; row counts and max ids unchanged.
+

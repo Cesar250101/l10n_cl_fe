@@ -35,7 +35,12 @@
                     groups="purchase.group_purchase_user,account.group_account_invoice"
                     attrs="{'invisible': [('parent_id', '!=', False)]}"
                 >
-                    <field name="dte_supplierinfo_ids" context="{'default_dte_match_method': 'manual'}">
+                    <field name="dte_rates_readonly" invisible="1" />
+                    <field
+                        name="dte_supplierinfo_ids"
+                        context="{'default_dte_match_method': 'manual'}"
+                        attrs="{'readonly': [('dte_rates_readonly', '=', True)]}"
+                    >
                         <tree editable="bottom">
                             <field name="company_id" invisible="1" />
                             <field

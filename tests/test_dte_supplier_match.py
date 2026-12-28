@@ -766,3 +766,39 @@ class TestDteSupplierMatch(FolioCommon):
         self.assertEqual(len(client.calls), 10)
         self.assertEqual(len(documents.partner_id), 1)
         self.assertEqual(len(documents.filtered("partner_id")), 12)
+
+
+    # ------------------------------------------------------------------ review 7: who edits the rates
+
+    def test_only_purchase_managers_and_system_edit_the_partner_tab(self):
+        users = {}
+        for login, group in (
+            ("zz_calce_comprador", "purchase.group_purchase_user"),
+            ("zz_calce_jefe", "purchase.group_purchase_manager"),
+            ("zz_calce_sistema", "base.group_system"),
+        ):
+            users[login] = (
+                self.env["res.users"]
+                .with_context(no_reset_password=True)
+                .create(
+                    {
+                        "name": login,
+                        "login": login,
+                        "company_id": self.company.id,
+                        "company_ids": [(6, 0, self.company.ids)],
+                        "groups_id": [
+                            (6, 0, [self.env.ref("base.group_user").id, self.env.ref("purchase.group_purchase_user").id,
+                                    self.env.ref(group).id])
+                        ],
+                    }
+                )
+            )
+        readonly = {
+            login: self.supplier.with_user(user).dte_rates_readonly for login, user in users.items()
+        }
+        self.assertEqual(readonly, {"zz_calce_comprador": True, "zz_calce_jefe": False, "zz_calce_sistema": False})
+        arch = self.env["res.partner"].with_user(users["zz_calce_comprador"]).get_view(
+            self.env.ref("base.view_partner_form").id, "form"
+        )["arch"]
+        node = etree.fromstring(arch).xpath("//field[@name='dte_supplierinfo_ids']")[0]
+        self.assertIn("dte_rates_readonly", node.get("modifiers"))

@@ -82,10 +82,20 @@ class ResPartner(models.Model):
     acteco_ids = fields.Many2many("partner.activities", string="Activities Names",)
     sync = fields.Boolean(string="syncred", default=False,)
     dte_supplierinfo_ids = fields.One2many("product.supplierinfo", "partner_id", string="Tarifas de proveedor",)
+    dte_rates_readonly = fields.Boolean(compute="_compute_dte_rates_readonly",)
     last_sync_update = fields.Datetime(string="Fecha Actualizado",)
     es_mipyme = fields.Boolean(string="Es MiPyme", help="Usa el sistema gratuito del SII")
     company_id = fields.Many2one(comodel_name='res.company', string='Compania',default=lambda self: self._get_default_company() )
 
+
+    @api.depends_context("uid")
+    def _compute_dte_rates_readonly(self):
+        # Core only lets these groups write product.supplierinfo.
+        readonly = not (
+            self.env.user.has_group("purchase.group_purchase_manager") or self.env.user.has_group("base.group_system")
+        )
+        for partner in self:
+            partner.dte_rates_readonly = readonly
 
     def rut(self):
         rut = "66666666-6"
