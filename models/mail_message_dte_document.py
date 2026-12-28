@@ -2,6 +2,7 @@
 import base64
 import logging
 import re
+import time
 from datetime import datetime
 from dateutil.relativedelta import relativedelta
 from lxml import etree
@@ -20,6 +21,9 @@ from .supabase_dte import SupabaseDteClient, SupabaseDteError
 _logger = logging.getLogger(__name__)
 
 EXISTING_BILL_OUTCOMES = ("replace", "replace_paid", "link_only")
+# Bounds of the AI calls of one "match products" run.
+AI_DOCUMENT_LIMIT = 10
+AI_TIME_BUDGET = 60
 try:
     from facturacion_electronica import facturacion_electronica as fe
 except ImportError:
@@ -284,7 +288,7 @@ class ProcessMailsDocument(models.Model):
         root = etree.fromstring(xml, parser=etree.XMLParser(remove_blank_text=True))
         return root if root.tag == "Documento" else root.find(".//Documento")
 
-    def _match_products(self):
+    def _match_products(self, use_ai=False, index_cache=None):
         """Fill the lines that have no product and the supplier rates, from the stored XML."""
         matcher = self.env["dte.product.matcher"]
         for document in self:
@@ -312,7 +316,8 @@ class ProcessMailsDocument(models.Model):
                 [item for item, _line in pending],
                 document.partner_id,
                 document.company_id,
-                use_ai=bool(document.partner_id),
+                use_ai=use_ai and bool(document.partner_id),
+                index_cache=index_cache,
             )
             for (_item, line), result in zip(pending, results):
                 if result:
@@ -325,12 +330,12 @@ class ProcessMailsDocument(models.Model):
                     )
             document._upsert_supplierinfo(documento)
 
-    def _match_products_safe(self):
+    def _match_products_safe(self, use_ai=False, index_cache=None):
         """Same as ``_match_products`` without ever blocking the acceptance of a document."""
         for document in self:
             try:
                 with self.env.cr.savepoint():
-                    document._match_products()
+                    document._match_products(use_ai=use_ai, index_cache=index_cache)
             except Exception:
                 _logger.warning("Products of received document %s could not be matched", document.id, exc_info=True)
 
@@ -340,7 +345,11 @@ class ProcessMailsDocument(models.Model):
         lines = documents.invoice_line_ids.filtered(
             lambda line: not line.product_id and not (line.name or "").startswith("MontoImpuesto ")
         )
-        documents._match_products_safe()
+        # The AI is slow: only the first documents of a run use it, so the request cannot time out.
+        started, index_cache = time.monotonic(), {}
+        for position, document in enumerate(documents):
+            use_ai = position < AI_DOCUMENT_LIMIT and time.monotonic() - started < AI_TIME_BUDGET
+            document._match_products_safe(use_ai=use_ai, index_cache=index_cache)
         return {
             "type": "ir.actions.client",
             "tag": "display_notification",

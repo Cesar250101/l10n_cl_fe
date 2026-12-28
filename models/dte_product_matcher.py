@@ -216,11 +216,12 @@ class DteProductMatcher(models.AbstractModel):
     _description = "Product matcher for supplier DTE lines"
 
     @api.model
-    def match_items(self, items, partner, company, use_ai=True):
+    def match_items(self, items, partner, company, use_ai=True, index_cache=None):
         """Match the lines of one supplier document.
 
         ``items`` is a list of dicts with ``name``, ``code`` and ``barcode``. The result has one element per
-        item: ``False`` or a dict with ``product``, ``method`` and ``score``.
+        item: ``False`` or a dict with ``product``, ``method`` and ``score``. ``index_cache`` is a dict that
+        callers matching many documents share to index the products of each company once.
         """
         results = [False] * len(items)
         partners = partner | partner.commercial_partner_id
@@ -238,7 +239,11 @@ class DteProductMatcher(models.AbstractModel):
                 results[position] = {"product": product, "method": "learned", "score": 1.0}
                 continue
             if index is None:
-                index = self._build_index(company)
+                index = index_cache.get(company.id) if index_cache is not None else None
+                if index is None:
+                    index = self._build_index(company)
+                    if index_cache is not None:
+                        index_cache[company.id] = index
                 supplier_products = self._supplier_products(rates, index)
             result, candidates = self._match_index(item, index, supplier_products)
             if result:

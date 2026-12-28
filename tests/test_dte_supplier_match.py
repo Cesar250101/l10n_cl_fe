@@ -715,3 +715,54 @@ class TestDteSupplierMatch(FolioCommon):
         partner = self.env["res.partner"].browse(data["partner_id"])
         self.assertEqual(partner.company_id, self.company)
         self.assertEqual(self._suppliers(), partner)
+
+
+    # ------------------------------------------------------------------ review 6: bounded AI
+
+    def _doubtful_document(self, folio):
+        """Received document with a line that only the AI could match, created without any AI."""
+        document = self._arrive(folio, [{"name": "Silqx vrelko incolora"}])
+        self.assertFalse(document.invoice_line_ids.product_id)
+        return document
+
+    def test_acceptance_never_calls_the_ai(self):
+        self._product("Vrelko sellante silqxado transparente")
+        document = self._doubtful_document(990801)
+        client = FakeAiClient({"matches": []})
+        with self._with_ai(client):
+            self._accept(document)
+        self.assertFalse(client.calls)
+
+    def test_replacing_a_bill_never_calls_the_ai(self):
+        self._product("Vrelko sellante silqxado transparente")
+        document = self._doubtful_document(990802)
+        journal = self.company_data["default_journal_purchase"]
+        bill = self.env["account.move"].create(
+            {
+                "move_type": "in_invoice",
+                "journal_id": journal.id,
+                "partner_id": document.partner_id.id,
+                "invoice_date": "2026-12-05",
+                "document_class_id": document.document_class_id.id,
+                "sii_document_number": 990802,
+                "invoice_line_ids": [
+                    (0, 0, {"name": "RCV", "price_unit": 1000, "account_id": journal.default_account_id.id})
+                ],
+            }
+        )
+        client = FakeAiClient({"matches": []})
+        with self._with_ai(client):
+            document._replace_bill_from_xml(bill, "draft", "manual")
+        self.assertFalse(client.calls)
+
+    def test_match_products_bounds_the_ai_calls(self):
+        self._product("Vrelko sellante silqxado transparente")
+        documents = self.env["mail.message.dte.document"]
+        for folio in range(990810, 990822):
+            documents |= self._old_document(folio, [{"name": "Silqx vrelko incolora"}])
+        client = FakeAiClient({"matches": []})
+        with self._with_ai(client):
+            documents.action_match_products()
+        self.assertEqual(len(client.calls), 10)
+        self.assertEqual(len(documents.partner_id), 1)
+        self.assertEqual(len(documents.filtered("partner_id")), 12)
