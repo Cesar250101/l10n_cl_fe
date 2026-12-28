@@ -37,6 +37,10 @@ UNITS = {
     "lts": ("volume", 1000),
     "litro": ("volume", 1000),
     "litros": ("volume", 1000),
+    "gal": ("volume", 3785.41),
+    "gl": ("volume", 3785.41),
+    "galon": ("volume", 3785.41),
+    "galones": ("volume", 3785.41),
     "mm": ("length", 1),
     "cm": ("length", 10),
     "cms": ("length", 10),
@@ -52,6 +56,9 @@ BASE_UNITS = {"mass": "mg", "volume": "ml", "length": "mm", "ui": "ui", "percent
 MEASURE_RE = re.compile(
     r"(\d+(?:\.\d+)?)(?:\s*(%s)(?![a-z]))?" % "|".join(sorted(map(re.escape, UNITS), key=len, reverse=True))
 )
+# Paint is sold by the gallon: "1/4 GL" is a quarter and a bare "GL" is one gallon.
+GALLON_FRACTION_RE = re.compile(r"(?<![\d.,/])([1-9])\s*/\s*([1-9]\d?)(?=\s*(?:gal|gl|galon|galones)(?![a-z]))")
+BARE_GALLON_RE = re.compile(r"(\d\s*)?(?<![a-z])(?:gal|gl|galon)(?![a-z])")
 STOPWORDS = {"de", "del", "la", "las", "el", "los", "con", "para", "por", "en", "x", "y", "un", "und", "uni", "unid"}
 SIZE_WORDS = {"chico", "chica", "pequeno", "pequena", "mediano", "mediana", "medium", "grande", "large", "small"}
 # Chilean thousands separator: 1.000 is one thousand (0.500 stays a decimal).
@@ -74,7 +81,9 @@ def _strip_codes(text):
 
     def replace(match):
         content = match.group(1).strip()
-        if MEASURE_RE.fullmatch(content) or " " in content or not re.search(r"\d", content):
+        measure = MEASURE_RE.fullmatch(content)
+        # A long number without a unit is an article code, not a measure.
+        if (measure and (measure.group(2) or len(content) < 5)) or " " in content or not re.search(r"\d", content):
             return " %s " % content
         return " "
 
@@ -97,6 +106,8 @@ def parse_name(text):
 
     text = THOUSANDS_RE.sub(lambda match: match.group(0).replace(".", ""), _strip_codes(_ascii(text)))
     text = re.sub(r"(?<=\d),(?=\d)", ".", text)
+    text = GALLON_FRACTION_RE.sub(lambda match: "%.15g" % (float(match.group(1)) / float(match.group(2))), text)
+    text = BARE_GALLON_RE.sub(lambda match: match.group(0) if match.group(1) else " 1 gal", text)
     text = MEASURE_RE.sub(replace, text)
     tokens = [token.strip(".") for token in re.findall(r"[a-z0-9.%+]+", text)]
     return [token for token in tokens if token and token not in STOPWORDS], tuple(measures)
@@ -109,6 +120,25 @@ def _same_token(first, second):
     if any(char.isdigit() for char in first + second):
         return False
     return min(len(first), len(second)) >= 3 and (first.startswith(second) or second.startswith(first))
+
+
+def _join_split_words(tokens, other):
+    """Join two consecutive words that the other name writes as one (extra cubriente, extracubriente)."""
+    words, joined, position = set(other), [], 0
+    while position < len(tokens):
+        pair = tokens[position : position + 2]
+        if len(pair) == 2 and all(word.isalpha() for word in pair) and "".join(pair) in words:
+            joined.append("".join(pair))
+            position += 2
+        else:
+            joined.append(tokens[position])
+            position += 1
+    return joined
+
+
+def _align(first, second):
+    first = _join_split_words(first, second)
+    return first, _join_split_words(second, first)
 
 
 def _unmatched(first, second):
@@ -136,7 +166,7 @@ def compatible_names(first, second):
     """
     if first[1] != second[1]:
         return False
-    rest_first, rest_second = _unmatched(first[0], second[0])
+    rest_first, rest_second = _unmatched(*_align(first[0], second[0]))
     if rest_first and rest_second:
         return False
     return not any(_discriminating(token) for token in rest_first + rest_second)
@@ -146,6 +176,7 @@ def similarity(first, second):
     """Score between 0 and 1 of two token lists."""
     if not first or not second:
         return 0.0
+    first, second = _align(first, second)
     ordered_first, ordered_second = " ".join(sorted(first)), " ".join(sorted(second))
     if ordered_first == ordered_second:
         return 1.0

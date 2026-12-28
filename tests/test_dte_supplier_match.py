@@ -198,6 +198,17 @@ class TestDteSupplierMatch(FolioCommon):
         product = self._product("Vrelko pegamento contacto 1 kg")
         self.assertMatch(self._match("Vrelko pegamento contacto 1000 grs"), product, "name")
 
+    def test_bare_gallon_abbreviation_and_split_words_match(self):
+        product = self._product("VRELKO LATEX EXTRACUBRIENTE BLANCO 1 gal - ZUMBRA")
+        self._product("VRELKO LATEX EXTRACUBRIENTE TINETA 4 gal - ZUMBRA")
+        result = self._match("VRELKO LATEX EXTRA CUBRIENTE BLANCO GL ZUMBRA (41702001)(E1)", code="ZUMBRA0050")
+        self.assertMatch(result, product, "name")
+
+    def test_fraction_of_gallon_is_not_read_as_whole_gallons(self):
+        self._product("Vrelko esmalte sintetico rojo 4 gal")
+        product = self._product("Vrelko esmalte sintetico rojo 0.25 gal")
+        self.assertMatch(self._match("Vrelko esmalte sintetico rojo 1/4 GL"), product, "name")
+
     def test_ambiguous_names_are_not_accepted(self):
         self._product("Vrelko codo sanitario gris")
         self._product("Vrelko codo sanitario gris")
