@@ -495,3 +495,53 @@ class TestDteSupplierMatch(FolioCommon):
         rate = self._rates_of(document.partner_id)
         self.assertEqual(len(rate), 1)
         self.assertEqual(rate.product_id, lines.product_id)
+
+    # ------------------------------------------------------------------ T5 received documents
+
+    def _old_document(self, folio, lines, rut=NEW_SUPPLIER_RUT):
+        """Document received before supplier matching existed: no supplier and no line data."""
+        emitter_rut = rut
+        xml = _dte_xml(folio, lines, rut=emitter_rut)
+        return self.env["mail.message.dte.document"].create(
+            {
+                "company_id": self.company.id,
+                "document_class_id": self.env["sii.document_class"].search([("sii_code", "=", 33)], limit=1).id,
+                "number": str(folio),
+                "new_partner": "%s Importadora Zumbra SpA" % emitter_rut,
+                "xml": xml,
+                "invoice_line_ids": [
+                    (0, 0, {"sequence": nro, "name": line["name"]}) for nro, line in enumerate(lines, start=1)
+                ],
+            }
+        )
+
+    def test_match_products_on_received_documents(self):
+        product = self._product("Vrelko prensaestopa nylon")
+        document = self._old_document(
+            990301, [{"name": "Vrelko prensaestopa nylon", "code": "PN-1", "price": 90}, {"name": "Qwzz sin calce"}]
+        )
+        count = self._template_count()
+        action = document.action_match_products()
+        self.assertEqual(action["tag"], "display_notification")
+        self.assertIn("1 de 2", action["params"]["message"])
+        partner = self._suppliers()
+        self.assertEqual(document.partner_id, partner)
+        matched, unmatched = document.invoice_line_ids.sorted("sequence")
+        self.assertEqual((matched.product_id, matched.dte_item_code), (product, "PN-1"))
+        self.assertEqual(matched.dte_match_method, "name")
+        self.assertFalse(unmatched.product_id)
+        self.assertEqual(len(self._rates_of(partner)), 2)
+        self.assertEqual(self._template_count(), count)
+
+    def test_match_products_skips_processed_documents(self):
+        self._product("Vrelko prensaestopa nylon")
+        document = self._old_document(990302, [{"name": "Vrelko prensaestopa nylon"}])
+        document.state = "rejected"
+        document.action_match_products()
+        self.assertFalse(document.partner_id)
+        self.assertFalse(document.invoice_line_ids.product_id)
+
+    def test_match_products_is_offered_on_the_document_list(self):
+        action = self.env.ref("l10n_cl_fe.action_dte_document_match_products")
+        self.assertEqual(action.binding_model_id.model, "mail.message.dte.document")
+        self.assertIn("list", action.binding_view_types)

@@ -286,7 +286,6 @@ class ProcessMailsDocument(models.Model):
     def _match_products(self):
         """Fill the lines that have no product and the supplier rates, from the stored XML."""
         matcher = self.env["dte.product.matcher"]
-        wizard = self.env["sii.dte.upload_xml.wizard"]
         for document in self:
             documento = document._dte_documento()
             if documento is None:
@@ -294,7 +293,9 @@ class ProcessMailsDocument(models.Model):
             if not document.partner_id:
                 emisor = documento.find("Encabezado/Emisor")
                 if emisor is not None:
-                    document.partner_id = wizard._ensure_supplier(emisor, document.company_id)
+                    # Defaults of the wizard: a purchase document being staged.
+                    wizard = self.env["sii.dte.upload_xml.wizard"].sudo().create({})
+                    document.partner_id = wizard._ensure_supplier(emisor, document.company_id).id
             pending = []
             for node in documento.findall("Detalle"):
                 item = matcher.xml_item(node)
@@ -331,6 +332,25 @@ class ProcessMailsDocument(models.Model):
                     document._match_products()
             except Exception:
                 _logger.warning("Products of received document %s could not be matched", document.id, exc_info=True)
+
+    def action_match_products(self):
+        """Match the products of the selected received documents that are still to be accepted."""
+        documents = self.filtered(lambda document: document.state == "draft")
+        lines = documents.invoice_line_ids.filtered(
+            lambda line: not line.product_id and not (line.name or "").startswith("MontoImpuesto ")
+        )
+        documents._match_products_safe()
+        return {
+            "type": "ir.actions.client",
+            "tag": "display_notification",
+            "params": {
+                "title": _("Calzar productos"),
+                "message": _("%s de %s líneas sin producto quedaron calzadas en %s documento(s).")
+                % (len(lines.filtered("product_id")), len(lines), len(documents)),
+                "type": "success",
+                "next": {"type": "ir.actions.client", "tag": "soft_reload"},
+            },
+        }
 
     def _dte_line(self, item):
         """Document line of a ``Detalle`` node (the additional tax lines share sequence numbers)."""

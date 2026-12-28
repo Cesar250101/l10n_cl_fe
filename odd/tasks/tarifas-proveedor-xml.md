@@ -12,7 +12,7 @@ received document lines carry `product_id` before acceptance.
 - [x] T2 XML arrival: create supplier, match lines, upsert supplierinfo.
 - [x] T3 Partner tab, supplierinfo match fields, manual learning.
 - [x] T4 Acceptance uses the matcher; fix multiple/empty supplierinfo errors.
-- [ ] T5 "Match products" action on received documents; version 0.40.16.
+- [x] T5 "Match products" action on received documents; version 0.40.16.
 
 ## Acceptance checks
 - `--test-tags=/l10n_cl_fe:TestDteSupplierMatch` on local `clicksale`, plus `TestUploadXmlPreDocument`
@@ -28,3 +28,6 @@ received document lines carry `product_id` before acceptance.
 - T4: RED 3 failed, 1 error of 35; GREEN `TestDteSupplierMatch`, `TestUploadXmlPreDocumentNewProduct` and
   `TestAcceptReplace` 0 failed, 0 errors of 74; row counts unchanged. `_buscar_producto` keeps its signature
   (`simple_api_rcv` and `account_vendor_bill_fetchmail` override it).
+- T5: RED 3 errors of 38; final run of `TestDteSupplierMatch`, `TestUploadXmlPreDocumentNewProduct`,
+  `TestDoCreatePreXmlFormatting` and `TestAcceptReplace`: 0 failed, 0 errors of 78; row counts and max ids unchanged.
+- Pending: browser check on document 3744 after restarting the debugger (schema already upgraded on `clicksale`).
