@@ -52,7 +52,10 @@ BASE_UNITS = {"mass": "mg", "volume": "ml", "length": "mm", "ui": "ui", "percent
 MEASURE_RE = re.compile(
     r"(\d+(?:\.\d+)?)(?:\s*(%s)(?![a-z]))?" % "|".join(sorted(map(re.escape, UNITS), key=len, reverse=True))
 )
-STOPWORDS = {"de", "del", "la", "las", "el", "los", "con", "para", "por", "en", "x", "y"}
+STOPWORDS = {"de", "del", "la", "las", "el", "los", "con", "para", "por", "en", "x", "y", "un", "und", "uni", "unid"}
+SIZE_WORDS = {"chico", "chica", "pequeno", "pequena", "mediano", "mediana", "medium", "grande", "large", "small"}
+# Chilean thousands separator: 1.000 is one thousand (0.500 stays a decimal).
+THOUSANDS_RE = re.compile(r"(?<![\d.,])[1-9]\d{0,2}(?:\.\d{3})+(?![\d.])")
 
 
 def _ascii(text):
@@ -79,28 +82,64 @@ def _strip_codes(text):
 
 
 def parse_name(text):
-    """Return ``(tokens, measures)`` of a product name. Measures are converted to one unit per kind."""
-    measures = set()
+    """Return ``(tokens, measures)`` of a product name.
+
+    Measures are converted to one unit per kind and kept in the order written: 6 x 1 is not 1 x 6.
+    """
+    measures = []
 
     def replace(match):
         number, unit = float(match.group(1)), match.group(2)
         kind, factor = UNITS[unit] if unit else ("n", 1)
         value = round(number * factor, 6)
-        measures.add((kind, value))
+        measures.append((kind, value))
         return " %.15g%s " % (value, BASE_UNITS.get(kind, ""))
 
-    text = re.sub(r"(?<=\d),(?=\d)", ".", _strip_codes(_ascii(text)))
+    text = THOUSANDS_RE.sub(lambda match: match.group(0).replace(".", ""), _strip_codes(_ascii(text)))
+    text = re.sub(r"(?<=\d),(?=\d)", ".", text)
     text = MEASURE_RE.sub(replace, text)
     tokens = [token.strip(".") for token in re.findall(r"[a-z0-9.%+]+", text)]
-    return [token for token in tokens if token and token not in STOPWORDS], frozenset(measures)
+    return [token for token in tokens if token and token not in STOPWORDS], tuple(measures)
 
 
 def _same_token(first, second):
     if first == second:
         return True
-    if first[0].isdigit() or second[0].isdigit():
+    # Model codes and numbers are never abbreviations of each other.
+    if any(char.isdigit() for char in first + second):
         return False
     return min(len(first), len(second)) >= 3 and (first.startswith(second) or second.startswith(first))
+
+
+def _unmatched(first, second):
+    """Tokens of each list without an equal or abbreviated token in the other one."""
+    rest_first, rest_second = [], list(second)
+    for token in first:
+        found = next((other for other in rest_second if _same_token(token, other)), None)
+        if found:
+            rest_second.remove(found)
+        else:
+            rest_first.append(token)
+    return rest_first, rest_second
+
+
+def _discriminating(token):
+    """Sizes, letters, short codes and anything with digits tell articles apart."""
+    return len(token) <= 3 or token in SIZE_WORDS or any(char.isdigit() for char in token)
+
+
+def compatible_names(first, second):
+    """Whether two parsed names can name the same article without anybody checking it.
+
+    Measures must be equal and in the same order, only one of the names may have extra words
+    (rojo against azul is a different article) and none of those words may be discriminating.
+    """
+    if first[1] != second[1]:
+        return False
+    rest_first, rest_second = _unmatched(first[0], second[0])
+    if rest_first and rest_second:
+        return False
+    return not any(_discriminating(token) for token in rest_first + rest_second)
 
 
 def similarity(first, second):
@@ -110,13 +149,7 @@ def similarity(first, second):
     ordered_first, ordered_second = " ".join(sorted(first)), " ".join(sorted(second))
     if ordered_first == ordered_second:
         return 1.0
-    pending = list(second)
-    common = 0
-    for token in first:
-        found = next((other for other in pending if _same_token(token, other)), None)
-        if found:
-            pending.remove(found)
-            common += 1
+    common = len(first) - len(_unmatched(first, second)[0])
     dice = 2.0 * common / (len(first) + len(second))
     return (dice + SequenceMatcher(None, ordered_first, ordered_second, autojunk=False).ratio()) / 2.0
 
@@ -304,40 +337,40 @@ class DteProductMatcher(models.AbstractModel):
                     index.add_tokens(product_id, tokens)
         return supplier_products
 
-    def _score(self, tokens, index, supplier_products, product_id):
-        """Best ``(score, measures)`` among the product name and the supplier names for it."""
+    def _score(self, parsed, index, supplier_products, product_id):
+        """Best ``(compatible, score, measures)`` among the product name and the supplier names for it."""
         _name, product_tokens, product_measures = index.entries[product_id]
-        best = (similarity(tokens, product_tokens), product_measures)
-        for alias_tokens, alias_measures in supplier_products.get(product_id, []):
-            score = similarity(tokens, alias_tokens)
-            if score > best[0]:
-                best = (score, alias_measures)
-        return best
+        names = [(product_tokens, product_measures)] + supplier_products.get(product_id, [])
+        return max(
+            ((compatible_names(parsed, other), similarity(parsed[0], other[0]), other[1]) for other in names),
+            key=lambda entry: entry[:2],
+        )
 
     def _match_index(self, item, index, supplier_products):
         """Barcode, internal reference and name similarity. Return ``(result, doubtful candidates)``."""
         product_model = self.env["product.product"]
-        tokens, measures = parse_name(item.get("name"))
+        parsed = parse_name(item.get("name"))
+        tokens, measures = parsed
         barcode = (item.get("barcode") or "").strip()
         found = index.by_barcode.get(barcode) if barcode else None
         if found:
             return {"product": product_model.browse(found[0]), "method": "barcode", "score": 1.0}, []
         code = (item.get("code") or "").strip().lower()
         for product_id in index.by_code.get(code, []) if code else []:
-            score, product_measures = self._score(tokens, index, supplier_products, product_id)
-            if score >= CODE_NAME_SCORE and not measures_conflict(measures, product_measures):
+            compatible, score, _measures = self._score(parsed, index, supplier_products, product_id)
+            if compatible and score >= CODE_NAME_SCORE:
                 return {"product": product_model.browse(product_id), "method": "code", "score": score}, []
 
         scored = []
         for product_id in index.candidates(tokens):
-            score, product_measures = self._score(tokens, index, supplier_products, product_id)
+            compatible, score, product_measures = self._score(parsed, index, supplier_products, product_id)
             if score < CANDIDATE_SCORE or measures_conflict(measures, product_measures):
                 continue
             rank = score + (SUPPLIER_BONUS if product_id in supplier_products else 0.0)
-            scored.append((rank, score, measures == product_measures, product_id))
+            scored.append((rank, score, compatible, product_id))
         scored.sort(key=lambda entry: (-entry[0], entry[3]))
 
-        # Automatic acceptance needs the same measures, a high score and a clear advantage.
+        # Automatic acceptance needs compatible names, a high score and a clear advantage.
         exact = [entry for entry in scored if entry[2]]
         if exact:
             rank, score, _same, product_id = exact[0]
@@ -358,7 +391,8 @@ class DteProductMatcher(models.AbstractModel):
             return {}
         system = (
             "You match supplier invoice lines with catalog products. For each line choose the candidate that is "
-            "the same article (same presentation, measure and dose) or null when unsure. Answer only JSON: "
+            "the same article or null when unsure. Always answer null when the size, model, colour or measure "
+            "differ, including the order of dimensions. A wrong match is worse than no match. Answer only JSON: "
             '{"matches": [{"line": <line>, "product_id": <id or null>}]}'
         )
         payload = {

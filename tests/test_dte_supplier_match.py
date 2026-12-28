@@ -181,7 +181,7 @@ class TestDteSupplierMatch(FolioCommon):
 
     def test_internal_reference_needs_a_similar_name(self):
         product = self._product("Vrelko disco corte inoxidable", default_code="ZZREF-55")
-        self.assertMatch(self._match("VRELKO DISCO DE CORTE METAL", code="ZZREF-55"), product, "code")
+        self.assertMatch(self._match("VRELKO DISCO DE CORTE", code="ZZREF-55"), product, "code")
         self.assertFalse(self._match("Vrelko manguera zumbra", code="ZZREF-55"))
 
     def test_name_similarity_ignores_accents_codes_and_unit_spelling(self):
@@ -545,3 +545,40 @@ class TestDteSupplierMatch(FolioCommon):
         action = self.env.ref("l10n_cl_fe.action_dte_document_match_products")
         self.assertEqual(action.binding_model_id.model, "mail.message.dte.document")
         self.assertIn("list", action.binding_view_types)
+
+
+    # ------------------------------------------------------------------ review 1: discriminating differences
+
+    def test_similar_names_of_different_articles_are_not_accepted(self):
+        pairs = [
+            ("Vrelko guante nitrilo reforzado industrial talla M", "Vrelko guante nitrilo reforzado industrial talla L"),
+            ("Vrelko transmisor diferencial presion serie HE", "Vrelko transmisor diferencial presion serie HI"),
+            ("Vrelko interruptor termomagnetico riel tipo A", "Vrelko interruptor termomagnetico riel tipo B"),
+            ("Vrelko reduccion bronce hilo exterior 6 X 1", "Vrelko reduccion bronce hilo exterior 1 X 6"),
+            ("Vrelko solvente dielectrico envase 1.000 ML", "Vrelko solvente dielectrico envase 1 ML"),
+            ("Vrelko cable libre halogeno flexible rojo", "Vrelko cable libre halogeno flexible azul"),
+        ]
+        for catalog, supplier_name in pairs:
+            with self.subTest(supplier_name=supplier_name):
+                product = self._product(catalog)
+                self.assertFalse(self._match(supplier_name))
+                product.active = False
+
+    def test_chilean_thousands_separator(self):
+        product = self._product("Vrelko desengrasante 1000 ml")
+        self.assertMatch(self._match("Vrelko desengrasante 1.000 ML"), product, "name")
+
+    def test_ai_is_told_to_reject_different_sizes(self):
+        self._product("Vrelko sellante silqxado transparente")
+        client = FakeAiClient({"matches": []})
+        systems = []
+        original = client.chat
+
+        def chat(task, system, user_text, **kwargs):
+            systems.append(system)
+            return original(task, system, user_text, **kwargs)
+
+        client.chat = chat
+        with self._with_ai(client):
+            self._match("Silqx vrelko incolora", use_ai=True)
+        self.assertIn("size, model, colour or measure", systems[0])
