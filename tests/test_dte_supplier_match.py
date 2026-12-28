@@ -418,16 +418,6 @@ class TestDteSupplierMatch(FolioCommon):
         rate = self._rates_of(document.partner_id)
         self.assertEqual((rate.product_id, rate.product_name, rate.price), (product, "Qwzz perno anclaje", 80))
 
-    def test_removing_a_wrong_product_is_remembered(self):
-        self._product("Vrelko grillete galvanizado")
-        document = self._arrive(990107, [{"name": "Vrelko grillete galvanizado"}])
-        self.assertTrue(document.invoice_line_ids.product_id)
-        document.invoice_line_ids.product_id = False
-        rate = self._rates_of(document.partner_id)
-        self.assertFalse(rate.product_id or rate.product_tmpl_id)
-        following = self._arrive(990108, [{"name": "Vrelko grillete galvanizado"}])
-        self.assertFalse(following.invoice_line_ids.product_id)
-
     def test_partner_form_shows_the_supplier_rates(self):
         arch = self.env["res.partner"].get_view(self.env.ref("base.view_partner_form").id, "form")["arch"]
         self.assertIn('name="dte_supplierinfo_ids"', arch)
@@ -600,3 +590,37 @@ class TestDteSupplierMatch(FolioCommon):
         rates = self._rates_of(self._suppliers())
         self.assertEqual(rates.mapped("product_name"), ["Qwzz primera cosa", "Qwzz otra distinta"])
         self.assertEqual(rates.mapped("price"), [100, 1000])
+
+
+    # ------------------------------------------------------------------ review 3: narrow manual propagation
+
+    def test_line_correction_only_touches_the_exact_rate(self):
+        document = self._arrive(990501, [{"name": "Qwzz valvula esfera", "code": "VE-1", "price": 500}])
+        partner = document.partner_id
+        exact = self._rates_of(partner)
+        kept = self._product("Zyxqa producto anterior")
+        chosen = self._product("Zyxqa producto corregido")
+        others = (
+            self._rate(kept, partner_id=partner.id, product_code="VE-1", product_name="Qwzz valvula esfera", min_qty=10)
+            | self._rate(
+                kept, partner_id=partner.id, product_code="VE-1", product_name="Qwzz valvula esfera",
+                date_end="2026-01-31",
+            )
+            | self._rate(
+                kept, partner_id=partner.id, product_code="VE-1", product_name="Qwzz valvula esfera", company_id=False
+            )
+            | self._rate(kept, partner_id=partner.id, product_code="VE-1", product_name="Qwzz valvula de retencion")
+        )
+        document.invoice_line_ids.product_id = chosen
+        self.assertEqual(exact.product_id, chosen)
+        self.assertEqual(others.product_id, kept)
+
+    def test_clearing_a_line_keeps_the_rates(self):
+        self._product("Vrelko grillete galvanizado")
+        document = self._arrive(990502, [{"name": "Vrelko grillete galvanizado"}])
+        rate = self._rates_of(document.partner_id)
+        product = rate.product_id
+        self.assertTrue(product)
+        document.invoice_line_ids.product_id = False
+        self.assertEqual((rate.product_id, rate.dte_match_method), (product, "name"))
+        self.assertEqual(document.invoice_line_ids.dte_match_method, "manual")

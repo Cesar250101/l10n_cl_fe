@@ -12,6 +12,7 @@ from odoo.tools.misc import format_datetime, formatLang
 from odoo.tools.safe_eval import safe_eval
 from odoo.tools.translate import _
 
+from .dte_product_matcher import normalize_key
 from .product_supplierinfo import DTE_MATCH_METHODS
 from .supabase_dte import SupabaseDteClient, SupabaseDteError
 
@@ -996,41 +997,56 @@ class ProcessMailsDocumentLines(models.Model):
         return result
 
     def _teach_supplier_rates(self):
+        """Remember the product chosen on a line, only in the rate of that exact article.
+
+        Quantity tiers, dated rates and rates shared by all companies are never touched, and clearing a line
+        does not change any rate.
+        """
         model = self.env["product.supplierinfo"].sudo().with_context(dte_auto_match=True)
         for line in self:
             document = line.document_id
             partner = document.partner_id.commercial_partner_id
             company = document.company_id
-            name = line.dte_item_name or line.name
-            if not partner or not company or not name or document.document_class_id.sii_code in (56, 61):
-                continue
             product = line.product_id
+            name = line.dte_item_name or line.name
+            if not product or not partner or not company or not name:
+                continue
+            if document.document_class_id.sii_code in (56, 61):
+                continue
+            key, code = normalize_key(name), (line.dte_item_code or "").strip()
             rates = model.search(
-                [("partner_id", "=", partner.id), ("company_id", "in", [False, company.id])], order="id desc"
-            )._dte_same_article(line.dte_item_code, name)
-            # A product of one company must not be written on a rate shared by all of them.
-            rates = rates.filtered(lambda rate: rate.company_id or not product.company_id)
+                [
+                    ("partner_id", "=", partner.id),
+                    ("company_id", "=", company.id),
+                    ("min_qty", "=", 0),
+                    ("date_start", "=", False),
+                    ("date_end", "=", False),
+                ]
+            ).filtered(
+                lambda rate: normalize_key(rate.product_name) == key and (rate.product_code or "").strip() == code
+            )
             values = {
                 "product_id": product.id,
                 "product_tmpl_id": product.product_tmpl_id.id,
                 "dte_match_method": "manual",
-                "dte_match_score": 1.0 if product else 0.0,
+                "dte_match_score": 1.0,
             }
             if rates:
                 rates.write(values)
-            elif product:
+            else:
                 rates = model.create(
                     dict(
                         values,
                         partner_id=partner.id,
                         company_id=company.id,
                         product_name=name,
-                        product_code=line.dte_item_code,
+                        product_code=code or False,
                         price=line.price_unit,
                         currency_id=company.currency_id.id,
                     )
                 )
             rates._propagate_to_dte_lines()
+
 
 class MMDTEDGlobalDescuentoRecargo(models.Model):
     _name = "mail.message.dte.document.gdr"
