@@ -28,6 +28,37 @@
             </xpath> -->
 
 
+            <xpath expr="//notebook" position="inside">
+                <page
+                    name="dte_supplierinfo"
+                    string="Tarifas de proveedor"
+                    groups="purchase.group_purchase_user,account.group_account_invoice"
+                    attrs="{'invisible': [('parent_id', '!=', False)]}"
+                >
+                    <field name="dte_supplierinfo_ids" context="{'default_dte_match_method': 'manual'}">
+                        <tree editable="bottom">
+                            <field name="company_id" invisible="1" />
+                            <field
+                                name="product_tmpl_id"
+                                string="Producto"
+                                domain="[('company_id', 'in', [False, company_id])]"
+                            />
+                            <field
+                                name="product_id"
+                                string="Variante"
+                                domain="[('product_tmpl_id', '=?', product_tmpl_id), ('company_id', 'in', [False, company_id])]"
+                            />
+                            <field name="product_name" />
+                            <field name="product_code" />
+                            <field name="min_qty" />
+                            <field name="price" />
+                            <field name="currency_id" groups="base.group_multi_currency" />
+                            <field name="dte_match_method" />
+                            <field name="dte_match_score" optional="show" />
+                        </tree>
+                    </field>
+                </page>
+            </xpath>
             <field name="parent_id" position="before">
                 <field name="sync" invisible="1" />
                 <field

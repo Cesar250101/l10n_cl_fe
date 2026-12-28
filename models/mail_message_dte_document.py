@@ -11,7 +11,6 @@ from odoo.tools.misc import format_datetime, formatLang
 from odoo.tools.safe_eval import safe_eval
 from odoo.tools.translate import _
 
-from .dte_product_matcher import normalize_key
 from .product_supplierinfo import DTE_MATCH_METHODS
 from .supabase_dte import SupabaseDteClient, SupabaseDteError
 
@@ -303,12 +302,8 @@ class ProcessMailsDocument(models.Model):
             item = matcher.xml_item(node, gross_rate)
             if not item["name"]:
                 continue
-            code, key = item["code"], normalize_key(item["name"])
-            found = rates.filtered(lambda rate: code and (rate.product_code or "").strip() == code)
-            found = found or rates.filtered(
-                lambda rate: normalize_key(rate.product_name) == key
-                and (not code or not rate.product_code or rate.product_code.strip() == code)
-            )
+            code = item["code"]
+            found = rates._dte_same_article(code, item["name"])
             line = self._dte_line(item)
             product = line.product_id
             match = {
@@ -904,6 +899,57 @@ class ProcessMailsDocumentLines(models.Model):
         check_company=True,
     )
     purchase_line_id = fields.Many2one('purchase.order.line', string="Línea de Órden de Compra")
+
+    def write(self, vals):
+        """A product chosen by hand on a line is remembered in the supplier rates."""
+        manual = "product_id" in vals and not self.env.context.get("dte_auto_match")
+        before = {line.id: line.product_id.id for line in self} if manual else {}
+        result = super().write(vals)
+        if manual:
+            changed = self.filtered(lambda line: before[line.id] != line.product_id.id)
+            if changed:
+                changed.with_context(dte_auto_match=True).write(
+                    {"dte_match_method": "manual", "dte_match_score": 1.0 if vals["product_id"] else 0.0}
+                )
+                changed._teach_supplier_rates()
+        return result
+
+    def _teach_supplier_rates(self):
+        model = self.env["product.supplierinfo"].sudo().with_context(dte_auto_match=True)
+        for line in self:
+            document = line.document_id
+            partner = document.partner_id.commercial_partner_id
+            company = document.company_id
+            name = line.dte_item_name or line.name
+            if not partner or not company or not name or document.document_class_id.sii_code in (56, 61):
+                continue
+            product = line.product_id
+            rates = model.search(
+                [("partner_id", "=", partner.id), ("company_id", "in", [False, company.id])], order="id desc"
+            )._dte_same_article(line.dte_item_code, name)
+            # A product of one company must not be written on a rate shared by all of them.
+            rates = rates.filtered(lambda rate: rate.company_id or not product.company_id)
+            values = {
+                "product_id": product.id,
+                "product_tmpl_id": product.product_tmpl_id.id,
+                "dte_match_method": "manual",
+                "dte_match_score": 1.0 if product else 0.0,
+            }
+            if rates:
+                rates.write(values)
+            elif product:
+                rates = model.create(
+                    dict(
+                        values,
+                        partner_id=partner.id,
+                        company_id=company.id,
+                        product_name=name,
+                        product_code=line.dte_item_code,
+                        price=line.price_unit,
+                        currency_id=company.currency_id.id,
+                    )
+                )
+            rates._propagate_to_dte_lines()
 
 class MMDTEDGlobalDescuentoRecargo(models.Model):
     _name = "mail.message.dte.document.gdr"

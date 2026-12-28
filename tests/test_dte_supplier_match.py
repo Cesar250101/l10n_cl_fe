@@ -370,3 +370,59 @@ class TestDteSupplierMatch(FolioCommon):
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(document.invoice_line_ids.product_id, product)
         self.assertEqual(document.invoice_line_ids.dte_match_method, "ai")
+
+    # ------------------------------------------------------------------ T3 manual learning
+
+    def test_correcting_a_rate_updates_the_received_lines(self):
+        product = self._product("Zyxqa elegido en la ficha")
+        document = self._arrive(990101, [{"name": "Qwzz correa dentada", "code": "CD-9"}])
+        accepted = self._arrive(990102, [{"name": "Qwzz correa dentada", "code": "CD-9"}])
+        accepted.state = "accepted"
+        rate = self._rates_of(document.partner_id)
+        rate.write({"product_id": product.id})
+        self.assertEqual((rate.product_tmpl_id, rate.dte_match_method), (product.product_tmpl_id, "manual"))
+        self.assertEqual(document.invoice_line_ids.product_id, product)
+        self.assertEqual(document.invoice_line_ids.dte_match_method, "manual")
+        self.assertFalse(accepted.invoice_line_ids.product_id)
+
+    def test_choosing_only_the_template_uses_its_variant(self):
+        product = self._product("Zyxqa solo plantilla")
+        document = self._arrive(990103, [{"name": "Qwzz polea tensora"}])
+        self._rates_of(document.partner_id).write({"product_tmpl_id": product.product_tmpl_id.id})
+        self.assertEqual(document.invoice_line_ids.product_id, product)
+
+    def test_correcting_a_line_teaches_the_rate(self):
+        product = self._product("Zyxqa elegido en la linea")
+        document = self._arrive(990104, [{"name": "Qwzz rodamiento sellado", "code": "RS-1", "price": 300}])
+        document.invoice_line_ids.product_id = product
+        self.assertEqual(document.invoice_line_ids.dte_match_method, "manual")
+        rate = self._rates_of(document.partner_id)
+        self.assertEqual((rate.product_id, rate.product_tmpl_id), (product, product.product_tmpl_id))
+        self.assertEqual(rate.dte_match_method, "manual")
+        following = self._arrive(990105, [{"name": "Qwzz rodamiento sellado", "code": "RS-1"}])
+        self.assertEqual(following.invoice_line_ids.product_id, product)
+
+    def test_line_correction_creates_the_missing_rate(self):
+        product = self._product("Zyxqa sin tarifa previa")
+        document = self._arrive(990106, [{"name": "Qwzz perno anclaje", "price": 80}])
+        self._rates_of(document.partner_id).unlink()
+        document.invoice_line_ids.product_id = product
+        rate = self._rates_of(document.partner_id)
+        self.assertEqual((rate.product_id, rate.product_name, rate.price), (product, "Qwzz perno anclaje", 80))
+
+    def test_removing_a_wrong_product_is_remembered(self):
+        self._product("Vrelko grillete galvanizado")
+        document = self._arrive(990107, [{"name": "Vrelko grillete galvanizado"}])
+        self.assertTrue(document.invoice_line_ids.product_id)
+        document.invoice_line_ids.product_id = False
+        rate = self._rates_of(document.partner_id)
+        self.assertFalse(rate.product_id or rate.product_tmpl_id)
+        following = self._arrive(990108, [{"name": "Vrelko grillete galvanizado"}])
+        self.assertFalse(following.invoice_line_ids.product_id)
+
+    def test_partner_form_shows_the_supplier_rates(self):
+        arch = self.env["res.partner"].get_view(self.env.ref("base.view_partner_form").id, "form")["arch"]
+        self.assertIn('name="dte_supplierinfo_ids"', arch)
+        self.assertIn("dte_match_method", arch)
+        rate = self._rate(self._product("Zyxqa ficha"))
+        self.assertIn(rate, self.supplier.dte_supplierinfo_ids)

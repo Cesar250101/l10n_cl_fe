@@ -81,6 +81,7 @@ class ResPartner(models.Model):
     send_dte = fields.Boolean(string="Auto Enviar DTE",)
     acteco_ids = fields.Many2many("partner.activities", string="Activities Names",)
     sync = fields.Boolean(string="syncred", default=False,)
+    dte_supplierinfo_ids = fields.One2many("product.supplierinfo", "partner_id", string="Tarifas de proveedor",)
     last_sync_update = fields.Datetime(string="Fecha Actualizado",)
     es_mipyme = fields.Boolean(string="Es MiPyme", help="Usa el sistema gratuito del SII")
     company_id = fields.Many2one(comodel_name='res.company', string='Compania',default=lambda self: self._get_default_company() )
