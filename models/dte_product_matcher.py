@@ -428,8 +428,8 @@ class DteProductMatcher(models.AbstractModel):
     # ------------------------------------------------------------------ AI for the doubtful lines
 
     def _ai_client(self):
-        """Optional AI client of the asistente_sac_rag module."""
-        return self.env["blc.ai.client"] if "blc.ai.client" in self.env else None
+        """AI configured for each company under Accounting, if any."""
+        return self.env["dte.ai.config"]
 
     def _ai_match(self, items, doubts, index, company):
         """One call per document. Only line names and candidate product names are sent."""
@@ -458,7 +458,9 @@ class DteProductMatcher(models.AbstractModel):
                 "analysis", system, json.dumps(payload, ensure_ascii=False), company=company, json_mode=True
             )
             if not answer.get("ok"):
-                _logger.warning("Product matching without AI: %s", answer.get("error"))
+                # No error text means the company has no AI configured: nothing to report.
+                if answer.get("error"):
+                    _logger.warning("Product matching without AI: %s", answer["error"])
                 return {}
             text = re.sub(r"^\s*```(?:json)?|```\s*$", "", answer.get("text") or "")
             for match in json.loads(text)["matches"]:

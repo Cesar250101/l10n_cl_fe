@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo noupdate="1">
+
+    <record id="ai_model_deepseek_flash" model="dte.ai.model">
+        <field name="provider">deepseek</field>
+        <field name="name">deepseek-flash</field>
+    </record>
+    <record id="ai_model_deepseek_v4_pro" model="dte.ai.model">
+        <field name="provider">deepseek</field>
+        <field name="name">deepseek-v4-pro</field>
+    </record>
+    <record id="ai_model_openai_gpt_41_mini" model="dte.ai.model">
+        <field name="provider">openai</field>
+        <field name="name">gpt-4.1-mini</field>
+    </record>
+    <record id="ai_model_openai_gpt_41" model="dte.ai.model">
+        <field name="provider">openai</field>
+        <field name="name">gpt-4.1</field>
+    </record>
+    <record id="ai_model_gemini_25_flash" model="dte.ai.model">
+        <field name="provider">gemini</field>
+        <field name="name">gemini-2.5-flash</field>
+    </record>
+    <record id="ai_model_gemini_35_flash" model="dte.ai.model">
+        <field name="provider">gemini</field>
+        <field name="name">gemini-3.5-flash</field>
+    </record>
+    <record id="ai_model_claude_haiku" model="dte.ai.model">
+        <field name="provider">anthropic</field>
+        <field name="name">claude-haiku-5-5</field>
+    </record>
+    <record id="ai_model_claude_sonnet" model="dte.ai.model">
+        <field name="provider">anthropic</field>
+        <field name="name">claude-sonnet-5-6</field>
+    </record>
+
+</odoo>

@@ -21,6 +21,7 @@ from . import supabase_dte
 from . import fetchmail_server
 from . import mail_message_dte
 from . import mail_message_dte_document
+from . import dte_ai_config
 from . import dte_product_matcher
 from . import product_supplierinfo
 from . import partner_activities

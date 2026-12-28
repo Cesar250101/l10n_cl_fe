@@ -49,3 +49,8 @@ Final: `TestDteSupplierMatch`, `TestUploadXmlPreDocumentNewProduct`, `TestDoCrea
 
 Bare "GL"/fractions of a gallon, split words and 5+ digit codes in parentheses blocked the match (commit aee3214).
 `TestDteSupplierMatch` and related classes: 0 failed, 0 errors of 97. Document 3744 now matches product 11450.
+
+## AI configuration under Accounting (0.40.17)
+
+User request: provider, model and API key under Contabilidad > Configuracion. Own models `dte.ai.config` and
+`dte.ai.model`; the matcher no longer reads the asistente_sac_rag settings. 0 failed, 0 errors of 105.

@@ -1,0 +1,72 @@
+<?xml version="1.0" encoding="utf-8"?>
+<odoo>
+
+    <record id="view_dte_ai_config_tree" model="ir.ui.view">
+        <field name="name">dte.ai.config.tree</field>
+        <field name="model">dte.ai.config</field>
+        <field name="arch" type="xml">
+            <tree>
+                <field name="company_id" groups="base.group_multi_company"/>
+                <field name="provider"/>
+                <field name="model_id"/>
+                <field name="active" widget="boolean_toggle"/>
+            </tree>
+        </field>
+    </record>
+
+    <record id="view_dte_ai_config_form" model="ir.ui.view">
+        <field name="name">dte.ai.config.form</field>
+        <field name="model">dte.ai.config</field>
+        <field name="arch" type="xml">
+            <form>
+                <header>
+                    <button name="action_test" type="object" string="Probar conexión" class="btn-secondary"/>
+                </header>
+                <sheet>
+                    <widget name="web_ribbon" title="Archivado" bg_color="bg-danger"
+                        attrs="{'invisible': [('active', '=', True)]}"/>
+                    <field name="active" invisible="1"/>
+                    <group>
+                        <field name="company_id" groups="base.group_multi_company" options="{'no_create': True}"/>
+                        <field name="provider"/>
+                        <field name="model_id" context="{'default_provider': provider}"/>
+                        <field name="api_key" password="True" autocomplete="new-password"/>
+                    </group>
+                    <p class="text-muted">
+                        La IA se usa para calzar las líneas de los XML de proveedor que la comparación de nombres no
+                        resuelve. Solo se envían los nombres de las líneas y de los productos candidatos.
+                    </p>
+                </sheet>
+            </form>
+        </field>
+    </record>
+
+    <record id="view_dte_ai_model_form" model="ir.ui.view">
+        <field name="name">dte.ai.model.form</field>
+        <field name="model">dte.ai.model</field>
+        <field name="arch" type="xml">
+            <form>
+                <group>
+                    <field name="provider"/>
+                    <field name="name"/>
+                </group>
+            </form>
+        </field>
+    </record>
+
+    <record id="action_dte_ai_config" model="ir.actions.act_window">
+        <field name="name">IA para productos de proveedor</field>
+        <field name="res_model">dte.ai.config</field>
+        <field name="view_mode">tree,form</field>
+        <field name="help" type="html">
+            <p class="o_view_nocontent_smiling_face">
+                Configura el proveedor de IA, el modelo y la clave API
+            </p>
+        </field>
+    </record>
+
+    <menuitem id="menu_dte_ai_config" name="IA para productos de proveedor"
+        parent="account.menu_finance_configuration" action="action_dte_ai_config"
+        groups="account.group_account_manager" sequence="100"/>
+
+</odoo>
