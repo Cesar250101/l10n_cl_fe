@@ -8,3 +8,4 @@ from . import test_dte_detalle
 from . import test_folio_name_duplicado
 from . import test_sii_rcv_purchase
 from . import test_accept_replace
+from . import test_dte_supplier_match

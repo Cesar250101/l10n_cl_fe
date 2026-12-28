@@ -1,0 +1,24 @@
+# Supplier pricelist from incoming DTE XML
+
+**Objective:** every incoming supplier XML fills `product.supplierinfo` with a matched product, so the
+received document lines carry `product_id` before acceptance.
+**Why:** acceptance matches by exact code/name only, so lines arrive without product.
+**Scope:** `addons/l10n_cl_fe` only. Out: sales, UoM conversion, push, VPS deploy.
+**Route:** delegated direct (one writer; 2+ non-trivial files). Branch: `feat/dte-supplier-pricelist`.
+**Plan:** approved 2026-12-28 (match order: learned rate, barcode/code, name similarity, AI for doubts).
+
+## Tasks
+- [x] T1 Product matcher (`models/dte_product_matcher.py`) with tests.
+- [ ] T2 XML arrival: create supplier, match lines, upsert supplierinfo.
+- [ ] T3 Partner tab, supplierinfo match fields, manual learning.
+- [ ] T4 Acceptance uses the matcher; fix multiple/empty supplierinfo errors.
+- [ ] T5 "Match products" action on received documents; version 0.40.16.
+
+## Acceptance checks
+- `--test-tags=/l10n_cl_fe:TestDteSupplierMatch` on local `clicksale`, plus `TestUploadXmlPreDocument`
+  and `TestAcceptReplace`; row counts unchanged before/after.
+- Browser check on document 3744 (parent session, after the debugger is restarted).
+
+## Evidence
+- T1: RED `KeyError: dte.product.matcher` (0 failed, 1 error); GREEN `TestDteSupplierMatch` 0 failed, 0 errors of 15;
+  row counts and max ids unchanged.

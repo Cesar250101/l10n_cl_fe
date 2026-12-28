@@ -1,0 +1,369 @@
+import json
+import logging
+import re
+import unicodedata
+from difflib import SequenceMatcher
+
+from odoo import api, models
+
+_logger = logging.getLogger(__name__)
+
+# Thresholds of the name similarity.
+ACCEPT_SCORE = 0.85
+ACCEPT_MARGIN = 0.08
+SUPPLIER_BONUS = 0.1
+CANDIDATE_SCORE = 0.3
+CODE_NAME_SCORE = 0.5
+MAX_CANDIDATES = 10
+
+# unit spelling -> (measure kind, factor to the base unit)
+UNITS = {
+    "mcg": ("mass", 0.001),
+    "ug": ("mass", 0.001),
+    "mg": ("mass", 1),
+    "g": ("mass", 1000),
+    "gr": ("mass", 1000),
+    "grs": ("mass", 1000),
+    "gramos": ("mass", 1000),
+    "kg": ("mass", 1000000),
+    "kgs": ("mass", 1000000),
+    "kilo": ("mass", 1000000),
+    "kilos": ("mass", 1000000),
+    "ml": ("volume", 1),
+    "cc": ("volume", 1),
+    "cl": ("volume", 10),
+    "l": ("volume", 1000),
+    "lt": ("volume", 1000),
+    "lts": ("volume", 1000),
+    "litro": ("volume", 1000),
+    "litros": ("volume", 1000),
+    "mm": ("length", 1),
+    "cm": ("length", 10),
+    "cms": ("length", 10),
+    "m": ("length", 1000),
+    "mt": ("length", 1000),
+    "mts": ("length", 1000),
+    "metro": ("length", 1000),
+    "metros": ("length", 1000),
+    "ui": ("ui", 1),
+    "%": ("percent", 1),
+}
+BASE_UNITS = {"mass": "mg", "volume": "ml", "length": "mm", "ui": "ui", "percent": "%"}
+MEASURE_RE = re.compile(
+    r"(\d+(?:\.\d+)?)(?:\s*(%s)(?![a-z]))?" % "|".join(sorted(map(re.escape, UNITS), key=len, reverse=True))
+)
+STOPWORDS = {"de", "del", "la", "las", "el", "los", "con", "para", "por", "en", "x", "y"}
+
+
+def _ascii(text):
+    decomposed = unicodedata.normalize("NFKD", text or "")
+    return "".join(char for char in decomposed if not unicodedata.combining(char)).lower()
+
+
+def normalize_key(text):
+    """Accent, case and punctuation insensitive form used to compare supplier names."""
+    return " ".join(re.sub(r"[^a-z0-9]+", " ", _ascii(text)).split())
+
+
+def _strip_codes(text):
+    """Drop internal codes written between brackets or parentheses, but keep measures."""
+    text = re.sub(r"\[[^\]]*\]", " ", text)
+
+    def replace(match):
+        content = match.group(1).strip()
+        if MEASURE_RE.fullmatch(content) or " " in content or not re.search(r"\d", content):
+            return " %s " % content
+        return " "
+
+    return re.sub(r"\(([^()]*)\)", replace, text)
+
+
+def parse_name(text):
+    """Return ``(tokens, measures)`` of a product name. Measures are converted to one unit per kind."""
+    measures = set()
+
+    def replace(match):
+        number, unit = float(match.group(1)), match.group(2)
+        kind, factor = UNITS[unit] if unit else ("n", 1)
+        value = round(number * factor, 6)
+        measures.add((kind, value))
+        return " %.15g%s " % (value, BASE_UNITS.get(kind, ""))
+
+    text = re.sub(r"(?<=\d),(?=\d)", ".", _strip_codes(_ascii(text)))
+    text = MEASURE_RE.sub(replace, text)
+    tokens = [token.strip(".") for token in re.findall(r"[a-z0-9.%+]+", text)]
+    return [token for token in tokens if token and token not in STOPWORDS], frozenset(measures)
+
+
+def _same_token(first, second):
+    if first == second:
+        return True
+    if first[0].isdigit() or second[0].isdigit():
+        return False
+    return min(len(first), len(second)) >= 3 and (first.startswith(second) or second.startswith(first))
+
+
+def similarity(first, second):
+    """Score between 0 and 1 of two token lists."""
+    if not first or not second:
+        return 0.0
+    ordered_first, ordered_second = " ".join(sorted(first)), " ".join(sorted(second))
+    if ordered_first == ordered_second:
+        return 1.0
+    pending = list(second)
+    common = 0
+    for token in first:
+        found = next((other for other in pending if _same_token(token, other)), None)
+        if found:
+            pending.remove(found)
+            common += 1
+    dice = 2.0 * common / (len(first) + len(second))
+    return (dice + SequenceMatcher(None, ordered_first, ordered_second, autojunk=False).ratio()) / 2.0
+
+
+def measures_conflict(first, second):
+    """True when both names state a measure of the same kind with different values."""
+    for kind in {kind for kind, _value in first} & {kind for kind, _value in second}:
+        if {value for k, value in first if k == kind} != {value for k, value in second if k == kind}:
+            return True
+    return False
+
+
+class ProductIndex:
+    """Products that can be bought by a company, prepared once to compare many lines."""
+
+    def __init__(self, rows):
+        self.entries = {}
+        self.by_token = {}
+        self.by_barcode = {}
+        self.by_code = {}
+        for product_id, name, barcode, code in rows:
+            tokens, measures = parse_name(name)
+            self.entries[product_id] = (name, tokens, measures)
+            self.add_tokens(product_id, tokens)
+            if barcode:
+                self.by_barcode.setdefault(barcode.strip(), []).append(product_id)
+            if code:
+                self.by_code.setdefault(code.strip().lower(), []).append(product_id)
+
+    def add_tokens(self, product_id, tokens):
+        for token in tokens:
+            if len(token) >= 3 and not token[0].isdigit():
+                self.by_token.setdefault(token[:3], set()).add(product_id)
+
+    def candidates(self, tokens):
+        found = set()
+        for token in tokens:
+            if len(token) >= 3 and not token[0].isdigit():
+                found |= self.by_token.get(token[:3], set())
+        return found
+
+
+class DteProductMatcher(models.AbstractModel):
+    _name = "dte.product.matcher"
+    _description = "Product matcher for supplier DTE lines"
+
+    @api.model
+    def match_items(self, items, partner, company, use_ai=True):
+        """Match the lines of one supplier document.
+
+        ``items`` is a list of dicts with ``name``, ``code`` and ``barcode``. The result has one element per
+        item: ``False`` or a dict with ``product``, ``method`` and ``score``.
+        """
+        results = [False] * len(items)
+        partners = partner | partner.commercial_partner_id
+        rates = self._supplier_rates(partners, company)
+        index = None
+        doubts = {}
+        for position, item in enumerate(items):
+            name = (item.get("name") or "").strip()
+            if not name:
+                continue
+            blocked, product = self._learned_product(rates, item, company)
+            if blocked:
+                continue
+            if product:
+                results[position] = {"product": product, "method": "learned", "score": 1.0}
+                continue
+            if index is None:
+                index = self._build_index(company)
+                supplier_products = self._supplier_products(rates, index)
+            result, candidates = self._match_index(item, index, supplier_products)
+            if result:
+                results[position] = result
+            elif candidates:
+                doubts[position] = candidates
+        if doubts and use_ai:
+            for position, result in self._ai_match(items, doubts, index, company).items():
+                results[position] = result
+        return results
+
+    # ------------------------------------------------------------------ learned supplier rates
+
+    def _supplier_rates(self, partners, company):
+        if not partners:
+            return self.env["product.supplierinfo"]
+        rates = (
+            self.env["product.supplierinfo"]
+            .sudo()
+            .search([("partner_id", "in", partners.ids), ("company_id", "in", [False, company.id])], order="id desc")
+        )
+        # Rates corrected by hand win over the automatic ones.
+        return rates.sorted(lambda rate: rate.dte_match_method != "manual")
+
+    def _allowed(self, product, company):
+        return bool(
+            product
+            and product.active
+            and product.purchase_ok
+            and (not product.company_id or product.company_id == company)
+        )
+
+    def _learned_product(self, rates, item, company):
+        """Return ``(blocked, product)`` from the rates already known for this supplier."""
+        code = (item.get("code") or "").strip()
+        key = normalize_key(item.get("name"))
+        by_code = rates.filtered(lambda rate: code and (rate.product_code or "").strip() == code)
+        by_name = rates.filtered(
+            lambda rate: normalize_key(rate.product_name) == key
+            and (not code or not rate.product_code or rate.product_code.strip() == code)
+        )
+        for found in (by_code, by_name):
+            for rate in found:
+                product = rate.product_id or rate.product_tmpl_id.product_variant_id
+                if self._allowed(product, company):
+                    return False, self.env["product.product"].browse(product.id)
+                if not rate.product_tmpl_id and rate.dte_match_method == "manual":
+                    # The user removed the product by hand: do not guess it again.
+                    return True, False
+        return False, False
+
+    # ------------------------------------------------------------------ product index
+
+    def _build_index(self, company):
+        products = (
+            self.env["product.product"]
+            .sudo()
+            .search_read(
+                [("active", "=", True), ("purchase_ok", "=", True), ("company_id", "in", [False, company.id])],
+                ["name", "barcode", "default_code", "product_template_variant_value_ids"],
+                order="id",
+            )
+        )
+        value_ids = {value_id for row in products for value_id in row["product_template_variant_value_ids"]}
+        values = {
+            value.id: value.name for value in self.env["product.template.attribute.value"].sudo().browse(value_ids)
+        }
+        return ProductIndex(
+            (
+                row["id"],
+                " ".join([row["name"] or ""] + [values[i] for i in row["product_template_variant_value_ids"]]),
+                row["barcode"],
+                row["default_code"],
+            )
+            for row in products
+        )
+
+    def _supplier_products(self, rates, index):
+        """Products that already have a rate of this supplier, with the names the supplier gives them."""
+        supplier_products = {}
+        for rate in rates:
+            product_ids = rate.product_id.ids or rate.product_tmpl_id.product_variant_ids.ids
+            for product_id in product_ids:
+                if product_id not in index.entries:
+                    continue
+                aliases = supplier_products.setdefault(product_id, [])
+                if rate.product_name:
+                    tokens, measures = parse_name(rate.product_name)
+                    aliases.append((tokens, measures))
+                    index.add_tokens(product_id, tokens)
+        return supplier_products
+
+    def _score(self, tokens, index, supplier_products, product_id):
+        """Best ``(score, measures)`` among the product name and the supplier names for it."""
+        _name, product_tokens, product_measures = index.entries[product_id]
+        best = (similarity(tokens, product_tokens), product_measures)
+        for alias_tokens, alias_measures in supplier_products.get(product_id, []):
+            score = similarity(tokens, alias_tokens)
+            if score > best[0]:
+                best = (score, alias_measures)
+        return best
+
+    def _match_index(self, item, index, supplier_products):
+        """Barcode, internal reference and name similarity. Return ``(result, doubtful candidates)``."""
+        product_model = self.env["product.product"]
+        tokens, measures = parse_name(item.get("name"))
+        barcode = (item.get("barcode") or "").strip()
+        found = index.by_barcode.get(barcode) if barcode else None
+        if found:
+            return {"product": product_model.browse(found[0]), "method": "barcode", "score": 1.0}, []
+        code = (item.get("code") or "").strip().lower()
+        for product_id in index.by_code.get(code, []) if code else []:
+            score, product_measures = self._score(tokens, index, supplier_products, product_id)
+            if score >= CODE_NAME_SCORE and not measures_conflict(measures, product_measures):
+                return {"product": product_model.browse(product_id), "method": "code", "score": score}, []
+
+        scored = []
+        for product_id in index.candidates(tokens):
+            score, product_measures = self._score(tokens, index, supplier_products, product_id)
+            if score < CANDIDATE_SCORE or measures_conflict(measures, product_measures):
+                continue
+            rank = score + (SUPPLIER_BONUS if product_id in supplier_products else 0.0)
+            scored.append((rank, score, measures == product_measures, product_id))
+        scored.sort(key=lambda entry: (-entry[0], entry[3]))
+
+        # Automatic acceptance needs the same measures, a high score and a clear advantage.
+        exact = [entry for entry in scored if entry[2]]
+        if exact:
+            rank, score, _same, product_id = exact[0]
+            if score >= ACCEPT_SCORE and (len(exact) == 1 or rank - exact[1][0] >= ACCEPT_MARGIN):
+                return {"product": product_model.browse(product_id), "method": "name", "score": score}, []
+        return False, [(product_id, score) for _rank, score, _same, product_id in scored[:MAX_CANDIDATES]]
+
+    # ------------------------------------------------------------------ AI for the doubtful lines
+
+    def _ai_client(self):
+        """Optional AI client of the asistente_sac_rag module."""
+        return self.env["blc.ai.client"] if "blc.ai.client" in self.env else None
+
+    def _ai_match(self, items, doubts, index, company):
+        """One call per document. Only line names and candidate product names are sent."""
+        client = self._ai_client()
+        if client is None:
+            return {}
+        system = (
+            "You match supplier invoice lines with catalog products. For each line choose the candidate that is "
+            "the same article (same presentation, measure and dose) or null when unsure. Answer only JSON: "
+            '{"matches": [{"line": <line>, "product_id": <id or null>}]}'
+        )
+        payload = {
+            "lines": [
+                {
+                    "line": position,
+                    "name": items[position]["name"],
+                    "candidates": [{"id": pid, "name": index.entries[pid][0]} for pid, _score in candidates],
+                }
+                for position, candidates in doubts.items()
+            ]
+        }
+        results = {}
+        try:
+            answer = client.chat(
+                "analysis", system, json.dumps(payload, ensure_ascii=False), company=company, json_mode=True
+            )
+            if not answer.get("ok"):
+                _logger.warning("Product matching without AI: %s", answer.get("error"))
+                return {}
+            text = re.sub(r"^\s*```(?:json)?|```\s*$", "", answer.get("text") or "")
+            for match in json.loads(text)["matches"]:
+                candidates = dict(doubts.get(match.get("line"), []))
+                product_id = match.get("product_id")
+                if product_id in candidates:
+                    results[match["line"]] = {
+                        "product": self.env["product.product"].browse(product_id),
+                        "method": "ai",
+                        "score": candidates[product_id],
+                    }
+        except Exception:
+            _logger.warning("Product matching without AI: invalid answer", exc_info=True)
+        return results
